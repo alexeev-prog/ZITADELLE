@@ -1,9 +1,12 @@
 [project]
 name = "zitadelle"
-version = "0.1.0"
-description = "Add your description here"
+version = "2.0.0"
+description = "Мрачная curses-RPG о проклятой крепости"
 readme = "README.md"
 requires-python = ">=3.13"
-dependencies = [
-    "rich>=14.1.0",
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "ruff>=0.17.6",
 ]

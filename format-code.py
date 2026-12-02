@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # Python program to format python code
 import os
-import sys
 import subprocess
+import sys
 
 # Define color codes for output
 RED = "\033[31m"
@@ -76,7 +76,7 @@ def convert_tabs(file_path, tab_size, conversion_type):
         os.replace(f"{file_path}.tmp", file_path)
         print(f"{GREEN}Conversion completed successfully: {file_path}{NC}")
     except Exception as e:
-        print_error(f"Conversion failed: {str(e)}")
+        print_error(f"Conversion failed: {e!s}")
 
 
 def convert_file(file_path, tab_size, conversion_type):

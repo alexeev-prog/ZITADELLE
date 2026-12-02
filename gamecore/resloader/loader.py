@@ -1,50 +1,42 @@
+"""Простой загрузчик текстовых ресурсов без внешних зависимостей."""
+
+from __future__ import annotations
+
 from pathlib import Path
-from rich import print
+
 
 class ResourceLoader:
-    def __init__(self, resources_dir: str):
+    def __init__(self, resources_dir: str = "res") -> None:
         self.resources_dir = Path(resources_dir)
-        self.resources = {}
-        self.cache = {}
+        self.resources: dict[str, str] = {}
+        self.cache: dict[str, str] = {}
 
-        if not self.resources_dir.exists():
-            self.resources_dir.mkdir()
+    def add_resource(self, filename: str, short_name: str | None = None) -> None:
+        self.resources[short_name or filename.lower()] = filename
 
-    def add_resource(self, filename: str, short_name: str = None):
-        if short_name is None:
-            short_name = filename.lower()
-        self.resources[short_name] = filename
-
-    def load_resource(self, short_name: str):
+    def load_resource(self, short_name: str) -> str | None:
         if short_name in self.cache:
             return self.cache[short_name]
-
-        if short_name not in self.resources:
+        filename = self.resources.get(short_name)
+        if not filename:
             return None
-
-        file_path = self.resources_dir / self.resources[short_name]
-        if not file_path.exists():
+        path = self.resources_dir / filename
+        if not path.exists():
             return None
+        content = path.read_text(encoding="utf-8")
+        self.cache[short_name] = content
+        return content
 
-        with open(file_path, "r", encoding="utf-8") as file:
-            content = file.read()
-            self.cache[short_name] = content
-            return content
+    def print_resource_content(
+        self, short_name: str, colors: dict | None = None, background: str | None = None
+    ) -> None:
+        """Печатает ресурс. Аргументы оставлены для совместимости.
 
-    def print_resource_content(self, short_name: str, colors: dict = {}, background: str = None):
+        Цвета ANSI не навязываются: современный интерфейс рисует ресурсы
+        самостоятельно, а консольный вывод должен оставаться читаемым.
+        """
         content = self.load_resource(short_name)
         if content is None:
-            print(f"[red]Ресурс {short_name} не найден[/red]")
+            print(f"Ресурс {short_name} не найден")
             return
-
-        if colors:
-            for key, value in colors.items():
-                if key == "*":
-                    content = f"[{value}]{content}[/{value}]"
-                else:
-                    content = content.replace(key, f"[{value}]{key}[/{value}]")
-
-        if background:
-            print(f"[on {background}]{content}[/on {background}]")
-        else:
-            print(content)
+        print(content)

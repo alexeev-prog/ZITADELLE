@@ -1,269 +1,470 @@
+"""Модель игры: предметы, эффекты, герой, враги и квесты.
+
+Модуль не знает ничего о терминале: его можно тестировать и
+использовать из любого интерфейса.
+"""
+
+from __future__ import annotations
+
 from dataclasses import dataclass
-from random import randint, choice
-from gamecore.constants import *
-from rich import print
+from random import Random
 
-def round_value(value):
-    return round(value, 2)
+from gamecore.constants import (
+    ALL_SCHOOLS,
+    ARCHETYPE_DATA,
+    ARCHETYPES,
+    ARMOR_NAMES,
+    CLASS_ARCHETYPES,
+    CLASS_DATA,
+    CLASS_SCHOOLS,
+    CONSUMABLES,
+    CRIT_MULTIPLIER,
+    DAMAGE_VARIANCE,
+    ENEMY_ABILITIES,
+    ENEMY_TYPES,
+    FACTIONS,
+    MAGIC_CLASSES,
+    QUEST_DATA,
+    RACE_DATA,
+    SKILL_DATA,
+    SPELL_DATA,
+    SPELL_SCHOOL_BY_ELEMENT,
+    SPELL_SCHOOLS,
+    STARTER_WEAPONS,
+    STATUS_DATA,
+    STORY_PROGRESS,
+    WEAPON_NAMES,
+)
+
+# ---------------------------------------------------------------------------
+# Эффекты
+# ---------------------------------------------------------------------------
+
 
 @dataclass
-class AttackSpell:
-    spell_name: str
-    spell_desc: str
-    mana_cost: float
-    spell_damage: float
-    element: str = None
-    spell_type: str = "ATTACK"
+class Effect:
+    """Временный статус на герое или враге."""
 
-@dataclass
-class HealthSpell:
-    spell_name: str
-    spell_desc: str
-    mana_cost: float
-    healing: float
-    spell_type: str = "HEALTH"
+    key: str
+    turns: int
+    potency: float = 0.0
+    source: str = ""
 
-@dataclass
-class ManaSpell:
-    spell_name: str
-    spell_desc: str
-    mana: float
-    spell_type: str = "MANA"
-    mana_cost: float = 0.0
+    @property
+    def data(self) -> dict:
+        return STATUS_DATA.get(self.key, {})
 
-@dataclass
-class PassiveAbility:
-    name: str
-    desc: str
-    param: str
-    value: any
+    @property
+    def name(self) -> str:
+        return self.data.get("name", self.key)
 
-class Quest:
-    def __init__(self, id: str, name: str, description: str, reward: dict, required: int = 1):
-        self.id = id
+    @property
+    def color(self) -> str:
+        return self.data.get("color", "white")
+
+    @property
+    def kind(self) -> str:
+        return self.data.get("kind", "debuff")
+
+    @property
+    def short(self) -> str:
+        return self.data.get("short", self.key[:3].upper())
+
+    def to_dict(self) -> dict:
+        return {"key": self.key, "turns": self.turns, "potency": self.potency}
+
+    @classmethod
+    def from_dict(cls, data: dict) -> Effect:
+        return cls(
+            data["key"], int(data.get("turns", 1)), float(data.get("potency", 0))
+        )
+
+
+# ---------------------------------------------------------------------------
+# Предметы
+# ---------------------------------------------------------------------------
+
+
+class Item:
+    """Базовый предмет инвентаря."""
+
+    type = "misc"
+
+    def __init__(
+        self,
+        name: str,
+        item_type: str,
+        value: float = 0,
+        desc: str = "",
+        element: str | None = None,
+        rarity: str = "common",
+    ) -> None:
         self.name = name
-        self.description = description
-        self.reward = reward
-        self.completed: bool = False
-        self.progress: int = 0
-        self.required: int = required
+        self.type = item_type
+        self.value = value
+        self.desc = desc
+        self.element = element
+        self.rarity = rarity
 
-    def to_dict(self):
+    @property
+    def display(self) -> str:
+        return self.name
+
+    @property
+    def sell_price(self) -> int:
+        return max(1, int(self.value * 0.6))
+
+    def to_dict(self) -> dict:
         return {
-            "id": self.id,
             "name": self.name,
-            "description": self.description,
-            "reward": self.reward,
-            "completed": self.completed,
-            "progress": self.progress,
-            "required": self.required
+            "type": self.type,
+            "value": self.value,
+            "desc": self.desc,
+            "element": self.element,
+            "rarity": self.rarity,
         }
 
     @classmethod
-    def from_dict(cls, data, qid):
-        quest = cls(
-            qid,
-            data["name"],
-            data["description"],
-            data["reward"],
-            data.get("required", 1)
+    def from_dict(cls, data: dict) -> Item:
+        item_type = data.get("type", "misc")
+        if item_type == "weapon":
+            item = Weapon(
+                data.get("name", "Оружие"),
+                float(data.get("damage", data.get("value", 1))),
+                data.get("element"),
+                data.get("rarity", "common"),
+                float(data.get("durability", 100)),
+                float(data.get("crit_bonus", 0)),
+            )
+            item.value = float(data.get("value", item.value))
+            return item
+        if item_type == "armor":
+            return Armor(
+                data.get("name", "Броня"),
+                float(data.get("defense", data.get("value", 1))),
+                data.get("element_resist") or {},
+                data.get("rarity", "common"),
+            )
+        return cls(
+            data.get("name", "Предмет"),
+            item_type,
+            float(data.get("value", 0)),
+            data.get("desc", ""),
+            data.get("element"),
+            data.get("rarity", "common"),
         )
-        quest.completed = data["completed"]
-        quest.progress = data["progress"]
-        return quest
 
-    def check_completion(self, enemy, player):
+
+class Weapon(Item):
+    type = "weapon"
+
+    def __init__(
+        self,
+        name: str,
+        damage: float,
+        element: str | None = None,
+        rarity: str = "common",
+        durability: float = 100.0,
+        crit_bonus: float = 0.0,
+    ) -> None:
+        super().__init__(name, "weapon", 0, "Оружие ближнего боя.", element, rarity)
+        self.base_damage = max(1.0, float(damage))
+        self.durability = max(0.0, min(100.0, float(durability)))
+        self.max_durability = 100.0
+        self.crit_bonus = crit_bonus
+        self.value = round(self.base_damage, 1)
+
+    @property
+    def damage(self) -> float:
+        """Урон с учётом износа: при 0% остаётся половина силы."""
+        return self.base_damage * (0.5 + 0.5 * self.durability / 100.0)
+
+    @property
+    def display(self) -> str:
+        return f"{self.name} ({self.damage:.0f})"
+
+    def wear(self, amount: float = 1.4) -> None:
+        self.durability = max(0.0, self.durability - amount)
+
+    def repair(self, amount: float = 100.0) -> int:
+        before = self.durability
+        self.durability = min(100.0, self.durability + amount)
+        return int(round(self.durability - before))
+
+    def to_dict(self) -> dict:
+        data = super().to_dict()
+        data.update(
+            {
+                "damage": self.base_damage,
+                "durability": self.durability,
+                "crit_bonus": self.crit_bonus,
+            }
+        )
+        return data
+
+
+class Armor(Item):
+    type = "armor"
+
+    def __init__(
+        self,
+        name: str,
+        defense: float,
+        element_resist: dict[str, float] | None = None,
+        rarity: str = "common",
+        durability: float = 100.0,
+    ) -> None:
+        super().__init__(name, "armor", 0, "Защищает от ударов.", None, rarity)
+        self.defense = max(0.0, float(defense))
+        self.element_resist = dict(element_resist or {})
+        self.durability = max(0.0, min(100.0, float(durability)))
+        self.max_durability = 100.0
+        self.value = round(self.defense, 1)
+
+    @property
+    def display(self) -> str:
+        return f"{self.name} ({self.defense:.0f})"
+
+    def repair(self, amount: float = 100.0) -> int:
+        before = self.durability
+        self.durability = min(100.0, self.durability + amount)
+        return int(round(self.durability - before))
+
+    def to_dict(self) -> dict:
+        data = super().to_dict()
+        data.update(
+            {
+                "defense": self.defense,
+                "durability": self.durability,
+                "element_resist": self.element_resist,
+            }
+        )
+        return data
+
+
+def make_consumable(name: str) -> Item:
+    data = CONSUMABLES[name]
+    return Item(
+        name,
+        "consumable",
+        data["value"],
+        data["desc"],
+        rarity="common",
+    )
+
+
+def make_weapon(
+    name: str,
+    level: int,
+    rarity: str = "common",
+    element: str | None = None,
+    rng: Random | None = None,
+) -> Weapon:
+    rng = rng or Random()
+    base = {
+        "common": 7,
+        "rare": 12,
+        "epic": 19,
+        "legendary": 28,
+    }[rarity]
+    damage = round((base + level * 2.2) * rng.uniform(0.9, 1.1), 1)
+    crit = {"common": 0.02, "rare": 0.04, "epic": 0.07, "legendary": 0.1}[rarity]
+    return Weapon(name, damage, element, rarity, 100.0, crit)
+
+
+def make_armor(
+    name: str,
+    level: int,
+    rarity: str = "common",
+    element_resist: dict[str, float] | None = None,
+) -> Armor:
+    base = {
+        "common": 2.5,
+        "rare": 4.5,
+        "epic": 7.0,
+        "legendary": 10.0,
+    }[rarity]
+    return Armor(name, round(base + level * 0.9, 1), element_resist, rarity)
+
+
+# ---------------------------------------------------------------------------
+# Квесты
+# ---------------------------------------------------------------------------
+
+
+class Quest:
+    def __init__(
+        self,
+        quest_id: str,
+        name: str,
+        description: str,
+        kind: str,
+        target: str,
+        count: int,
+        reward: dict,
+        reputation: dict | None = None,
+        location: str | None = None,
+        hint: str = "",
+        next_quest: str | None = None,
+    ) -> None:
+        self.id = quest_id
+        self.name = name
+        self.description = description
+        self.kind = kind
+        self.target = target
+        self.count = max(1, int(count))
+        self.progress = 0
+        self.completed = False
+        self.reward = dict(reward)
+        self.reputation = dict(reputation or {})
+        self.location = location
+        self.hint = hint
+        self.next_quest = next_quest
+
+    @property
+    def ratio(self) -> float:
+        return min(1.0, self.progress / self.count)
+
+    def advance(self) -> bool:
         if self.completed:
             return False
-
-        if self.id == "некроманты":
-            if "скелет" in enemy.name.lower():
-                self.progress += 1
-        elif self.id == "природа":
-            if "вредитель" in enemy.name.lower():
-                self.progress += 1
-
-        if self.progress >= self.required:
+        self.progress = min(self.count, self.progress + 1)
+        if self.progress >= self.count:
             self.completed = True
             return True
         return False
 
-class Item:
-    def __init__(self, name: str, item_type: str, value: int = 0, element: str = None):
-        self.name = name
-        self.type = item_type
-        self.value = value
-        self.element = element
-
-class Weapon(Item):
-    def __init__(
-        self,
-        name: str,
-        damage: int,
-        level: int = 1,
-        durability=100.0,
-        element: str = None,
-        crit_chance: float = 0.05,
-    ):
-        super().__init__(name, "weapon", damage, element)
-        self.durability = min(100.0, max(0.0, durability))
-        self.level = level
-        self.crit_chance = crit_chance
-        self.max_durability = 100.0
-
-        level_prefixes = {
-            1: "Поломанный",
-            2: "Ржавый",
-            3: "Старый",
-            4: "Обычный",
-            5: "Редкий",
-            6: "Хороший",
-            7: "Отличный",
-            8: "Мифический",
-            9: "Легендарный",
+    def to_dict(self) -> dict:
+        return {
+            "name": self.name,
+            "description": self.description,
+            "kind": self.kind,
+            "target": self.target,
+            "count": self.count,
+            "progress": self.progress,
+            "completed": self.completed,
+            "reward": self.reward,
+            "reputation": self.reputation,
+            "location": self.location,
+            "hint": self.hint,
+            "next_quest": self.next_quest,
         }
 
-        self.name = f"{level_prefixes.get(self.level, '')} {self.name}"
+    @classmethod
+    def from_data(cls, quest_id: str) -> Quest:
+        data = QUEST_DATA[quest_id]
+        return cls(
+            quest_id,
+            data["name"],
+            data["desc"],
+            data["kind"],
+            data["target"],
+            data["count"],
+            data["reward"],
+            data.get("reputation"),
+            data.get("location"),
+            data.get("hint", ""),
+            data.get("next"),
+        )
 
-        try:
-            self.value = max(1, round_value(damage * level * (self.durability/100)))
-        except ZeroDivisionError:
-            self.value = 1
+    @classmethod
+    def from_dict(cls, quest_id: str, data: dict) -> Quest:
+        base = QUEST_DATA.get(quest_id, {})
+        quest = cls(
+            quest_id,
+            data.get("name", base.get("name", quest_id)),
+            data.get("description", base.get("desc", "")),
+            data.get("kind", base.get("kind", "kill")),
+            data.get("target", base.get("target", "")),
+            data.get("count", base.get("count", 1)),
+            data.get("reward", base.get("reward", {})),
+            data.get("reputation", base.get("reputation", {})),
+            data.get("location", base.get("location")),
+            data.get("hint", base.get("hint", "")),
+            data.get("next_quest", base.get("next")),
+        )
+        quest.progress = int(data.get("progress", 0))
+        quest.completed = bool(data.get("completed", False))
+        return quest
 
-        if self.element:
-            self.name += f" [{self.element}]"
 
-    def get_durability_state(self):
-        if self.durability >= 90:
-            return "Идеал"
-        elif self.durability >= 70:
-            return "Как новый"
-        elif self.durability >= 50:
-            return "Б/У"
-        elif self.durability >= 30:
-            return "Старый"
-        elif self.durability >= 10:
-            return "Разваливающийся"
-        else:
-            return "Сломанный"
+# ---------------------------------------------------------------------------
+# Заклинания и умения
+# ---------------------------------------------------------------------------
 
-    def use(self):
-        self.durability = max(0, self.durability - randint(1, 3))
-        self.value = max(1, self.value * (self.durability/100))
-        return self.value
 
-    def repair(self):
-        self.durability = min(100, self.durability + 40)
-        self.value *= 1.1
+@dataclass
+class Spell:
+    key: str
+    name: str
+    desc: str
+    cost: float
+    kind: str
+    base: float = 0.0
+    element: str | None = None
+    effect: str | None = None
+    chance: float = 0.0
+    heal: float = 0.0
+    unlock_level: int = 1
 
-    def level_up(self):
-        if self.level < 9:
-            self.level += 1
-            self.value *= 1.25
-            level_prefixes = {
-                1: "Поломанный",
-                2: "Ржавый",
-                3: "Старый",
-                4: "Обычный",
-                5: "Редкий",
-                6: "Хороший",
-                7: "Отличный",
-                8: "Мифический",
-                9: "Легендарный",
-            }
-            self.name = f"{level_prefixes.get(self.level, '')} {self.name.split(' ', 1)[1]}"
-
-class Armor(Item):
-    def __init__(
-        self, name: str, defense: int, armor_type: str, element_resist: dict = None
-    ):
-        super().__init__(name, "armor", defense)
-        self.armor_type = armor_type
-        self.element_resist = element_resist or {}
-
-class Enemy:
-    def __init__(self, player, name: str, terrain: str = None):
-        self.player = player
-        self.name = name
-        self.terrain = terrain or choice(TERRAINS)
-        self.danger_level = randint(1, min(11, max(1, player.lvl // 2)))
-        self.element_resistances = {elem: randint(-30, 30) for elem in ELEMENTS}
-        self.crit_chance = 0.1
-        self.crit_multiplier = 1.5
-        self.max_hp = max(50, (randint(15, 60) * self.player.lvl * self.danger_level * DAMAGE_MULTIPLIER))
-        self.hp = self.max_hp
-        self.damage = max(3, (randint(3, 25) * self.player.lvl * self.danger_level * DAMAGE_MULTIPLIER))
-        self.negative_effects = {}
-        self.apply_terrain_effects()
-        self.abilities = self.get_enemy_abilities()
-
-    def get_enemy_abilities(self):
-        abilities = []
-        if self.danger_level >= 5:
-            abilities.append("fire_breath")
-        if self.danger_level >= 7:
-            abilities.append("poison_cloud")
-        if "некромант" in self.name.lower():
-            abilities.append("summon_skeleton")
-        if "лиц" in self.name.lower():
-            abilities.append("life_drain")
-        return abilities
-
-    def apply_terrain_effects(self):
-        effects = TERRAIN_EFFECTS.get(self.terrain, {})
-        for effect, value in effects.items():
-            if effect == "урон":
-                self.damage = round_value(self.damage * (1 + value))
-            elif effect == "защита":
-                self.hp = round_value(self.hp * (1 + value))
-
-    def apply_negative_effect(self, effect_name: str, effect_damage: str):
-        self.negative_effects[f"{effect_name}@{len(self.negative_effects)}"] = effect_damage
+    @classmethod
+    def from_data(cls, key: str, unlock_level: int = 1) -> Spell:
+        data = SPELL_DATA[key]
+        return cls(
+            key,
+            data["name"],
+            data["desc"],
+            data["cost"],
+            data["kind"],
+            data.get("base", 0.0),
+            data.get("element"),
+            data.get("effect"),
+            data.get("chance", 0.0),
+            data.get("heal", 0.0),
+            unlock_level,
+        )
 
     @property
-    def damage_attack(self):
-        base_damage = randint(int(self.damage * 0.8), int(self.damage * 1.2))
+    def school(self) -> str:
+        return SPELL_SCHOOL_BY_ELEMENT.get(self.element or "", "тайна")
 
-        crit_roll = randint(1, 100)
-        if crit_roll <= (self.crit_chance * 100):
-            base_damage = round_value(base_damage * self.crit_multiplier)
-        return base_damage
+    @property
+    def school_name(self) -> str:
+        return SPELL_SCHOOLS.get(self.school, {}).get("name", "Тайные знания")
 
-    def take_damage(self, damage: float):
-        self.hp = round_value(max(0, self.hp - damage))
 
-    def take_health(self, health: float):
-        self.hp = round_value(min(self.max_hp, self.hp + health))
+@dataclass
+class Skill:
+    key: str
+    name: str
+    desc: str
+    cooldown: int
+    unlock_level: int = 1
+    remaining: int = 0
 
-    def is_dead(self):
-        return self.hp <= 0
+    @classmethod
+    def from_data(cls, key: str, unlock_level: int = 1) -> Skill:
+        data = SKILL_DATA[key]
+        return cls(
+            key,
+            data["name"],
+            data["desc"],
+            data["cooldown"],
+            unlock_level,
+        )
 
-    def choose_action(self, player):
-        hp_percent = self.hp / self.max_hp
-        if hp_percent < 0.3 and randint(1, 100) > 70 and "heal" in self.abilities:
-            return "heal"
-        if self.abilities and randint(1, 100) > 60:
-            return "ability"
-        return "attack"
+    @property
+    def ready(self) -> bool:
+        return self.remaining <= 0
 
-    def use_ability(self, player):
-        ability = choice(self.abilities)
-        if ability == "fire_breath":
-            damage = self.damage * 1.8
-            player.take_damage(damage)
-            return f"[red]{self.name} использует Огненное дыхание! Нанесено {damage:.2f} урона![/red]"
-        elif ability == "poison_cloud":
-            self.apply_negative_effect("Яд", self.damage * 0.15)
-            return f"[green]{self.name} создает Ядовитое облако![/green]"
-        elif ability == "summon_skeleton":
-            self.hp += self.max_hp * 0.2
-            return f"[cyan]{self.name} призывает скелета! Восстановлено {self.max_hp * 0.2:.2f} HP[/cyan]"
-        elif ability == "life_drain":
-            drain = player.hp * 0.15
-            player.take_damage(drain)
-            self.take_health(drain)
-            return f"[purple]{self.name} высасывает {drain:.2f} HP из вас![/purple]"
-        return f"[yellow]{self.name} использует неизвестную способность![/yellow]"
+    def to_dict(self) -> dict:
+        return {"key": self.key, "remaining": self.remaining}
+
+
+# ---------------------------------------------------------------------------
+# Герой
+# ---------------------------------------------------------------------------
+
 
 class Player:
     def __init__(
@@ -272,517 +473,1080 @@ class Player:
         race: str,
         player_class: str,
         power: int = 5,
-        agility: int = 3,
-        wisdom: int = 2,
-        initial_hp: float = 100.0,
-        initial_weapon: Weapon = None,
-    ):
-        self.name = name
+        agility: int = 5,
+        wisdom: int = 5,
+        school: str | None = None,
+        archetype: str | None = None,
+        bonus_spell: str | None = None,
+        endurance: int = 5,
+    ) -> None:
+        self.name = (name or "Безымянный").strip()[:16] or "Безымянный"
         self.race = race.lower()
         self.player_class = player_class.lower()
-        self.lvl = 1
+        self.race_data = RACE_DATA.get(self.race, RACE_DATA["человек"])
+        self.class_data = CLASS_DATA.get(self.player_class, CLASS_DATA["воин"])
+        allowed_schools = CLASS_SCHOOLS.get(self.player_class, [])
+        if school not in allowed_schools:
+            school = allowed_schools[0] if allowed_schools else ""
+        allowed_archetypes = CLASS_ARCHETYPES.get(self.player_class, [])
+        if archetype not in allowed_archetypes:
+            archetype = allowed_archetypes[0] if allowed_archetypes else ""
+        self.school = school or ""
+        self.archetype = archetype or ""
+        self.learned_spells: set[str] = set()
+        self.bonus_spell = (
+            bonus_spell
+            if bonus_spell in SPELL_DATA and self.spell_allowed(bonus_spell)
+            else ""
+        )
+        self.school_data = ALL_SCHOOLS.get(self.school, {})
+        self.archetype_data = ARCHETYPE_DATA.get(self.archetype, {})
+
+        self.level = 1
         self.xp = 0
-        self.xp_to_next = 1000
-        self.hp = initial_hp
-        self.max_hp = initial_hp
-        self.passive_abilities = []
-        self.crit_chance = 0.05
-        self.crit_multiplier = 1.5
-        self.element_resistances = {elem: 0 for elem in ELEMENTS}
-        self.terrain = None
+        self.xp_to_next = self._xp_needed(1)
+
+        self.power = max(
+            1,
+            int(power)
+            + self.race_data["power"]
+            + self.class_data["power"]
+            + self.archetype_data.get("power", 0),
+        )
+        self.agility = max(
+            1,
+            int(agility)
+            + self.race_data["agility"]
+            + self.class_data["agility"]
+            + self.archetype_data.get("agility", 0),
+        )
+        self.wisdom = max(
+            1,
+            int(wisdom)
+            + self.race_data["wisdom"]
+            + self.class_data["wisdom"]
+            + self.archetype_data.get("wisdom", 0),
+        )
+        self.endurance = max(
+            1,
+            int(endurance)
+            + self.race_data.get("endurance", 0)
+            + self.class_data.get("endurance", 0)
+            + self.archetype_data.get("endurance", 0),
+        )
+
+        base_hp = 42 + self.power * 2 + self.endurance * 3
+        self.max_hp = round(
+            base_hp
+            * self.class_data["hp"]
+            * self.race_data["hp"]
+            * self.archetype_data.get("hp", 1.0)
+            * self.school_data.get("hp", 1.0)
+        )
+        self.max_hp = max(30, self.max_hp)
+        self.hp = self.max_hp
+        base_mana = 14 + self.wisdom * 4
+        self.max_mana = round(
+            base_mana
+            * self.class_data["mana"]
+            * self.race_data["mana"]
+            * self.archetype_data.get("mana", 1.0)
+        )
+        self.max_mana = max(12, self.max_mana)
+        self.mana = self.max_mana
+
+        self.gold = 55
+        self.inventory: dict[str, Item] = {}
+        self.equipment: dict[str, Item | None] = {
+            "weapon": None,
+            "armor": None,
+            "amulet": None,
+            "ring": None,
+        }
+        self.effects: dict[str, Effect] = {}
+        self.shield = 0.0
+        self.defending = False
+        self.fury_available = self.race == "орк" or bool(self.race_data.get("fury"))
+
+        self.quests: dict[str, Quest] = {}
+        self.factions = {
+            name: {"relation": data["relation"], "desc": data["desc"]}
+            for name, data in FACTIONS.items()
+        }
+        self.materials: dict[str, int] = {}
         self.story_progress = 0
-        self.quests = {}
-        self.factions = FRACTIONS.copy()
-        self.crafting_materials = {}
-        self.equipment = {"weapon": None, "armor": None, "amulet": None, "ring": None}
-        self.class_ability_available = True
+        self.flags: dict[str, bool] = {}
+
         self.stats = {
             "enemies_killed": 0,
             "quests_completed": 0,
             "gold_earned": 0,
             "damage_dealt": 0,
+            "damage_taken": 0,
+            "deaths": 0,
+            "spells_cast": 0,
+            "crits": 0,
         }
 
-        self.power = power
-        self.agility = agility
-        self.wisdom = wisdom
+        self.weapon_name = self.class_data["weapon"]
+        weapon_damage, weapon_crit = STARTER_WEAPONS.get(self.weapon_name, (8, 6))
+        self.equipment["weapon"] = Weapon(
+            self.weapon_name,
+            weapon_damage,
+            None,
+            "common",
+            100.0,
+            weapon_crit / 100.0,
+        )
+        self.equipment["armor"] = Armor("Дорожный плащ", 2, {}, "common")
 
-        race_bonuses = {
-            "орк": {"power": 3, "hp_mult": 1.25},
-            "эльф": {"wisdom": 3, "mana_mult": 1.5, "agility": 1},
-            "хоббит": {"agility": 3, "crit_chance": 0.08},
-            "человек": {"power": 1, "wisdom": 1, "agility": 1},
-            "гном": {"wisdom": 2, "hp_mult": 1.15},
-            "дварф": {"power": 2, "hp_mult": 1.3},
-            "демон": {"power": 3, "wisdom": 1, "hp_mult": 1.1},
-        }
+        self.spells: dict[str, Spell] = {}
+        self.skills: dict[str, Skill] = {}
+        self.refresh_abilities()
 
-        class_bonuses = {
-            "воин": {"power": 3, "hp_mult": 1.3},
-            "маг": {"wisdom": 4, "mana_mult": 2.0, "power": -1},
-            "лучник": {"agility": 4, "crit_chance": 0.15},
-            "плут": {"agility": 3, "crit_multiplier": 0.3},
-            "жрец": {"wisdom": 3, "mana_mult": 1.5},
-            "некромант": {"wisdom": 4, "power": -1},
-            "паладин": {"power": 2, "wisdom": 2, "hp_mult": 1.2},
-            "друид": {"wisdom": 3, "agility": 2, "mana_mult": 1.3},
-        }
+        self.terrain: str | None = None
 
-        bonus = race_bonuses.get(self.race, {})
-        self.power += bonus.get("power", 0)
-        self.agility += bonus.get("agility", 0)
-        self.wisdom += bonus.get("wisdom", 0)
-        self.crit_chance += bonus.get("crit_chance", 0)
+    # --- прогресс -----------------------------------------------------
 
-        bonus = class_bonuses.get(self.player_class, {})
-        self.power += bonus.get("power", 0)
-        self.agility += bonus.get("agility", 0)
-        self.wisdom += bonus.get("wisdom", 0)
-        self.crit_chance += bonus.get("crit_chance", 0)
-        self.crit_multiplier += bonus.get("crit_multiplier", 0)
+    @staticmethod
+    def _xp_needed(level: int) -> int:
+        return int(80 * (level**1.25))
 
-        self.hp_mult = bonus.get("hp_mult", 1.0) * race_bonuses.get(self.race, {}).get("hp_mult", 1.0)
-        self.mana_mult = bonus.get("mana_mult", 1.0) * race_bonuses.get(self.race, {}).get("mana_mult", 1.0)
+    def spell_allowed(self, key: str) -> bool:
+        if key in self.learned_spells:
+            return True
+        if not self.uses_magic:
+            return True
+        element = SPELL_DATA.get(key, {}).get("element")
+        school = SPELL_SCHOOL_BY_ELEMENT.get(element or "", "тайна")
+        return school in {self.school, "тайна"}
 
-        self.hp = round_value(self.hp * self.hp_mult)
-        self.max_hp = self.hp
+    def refresh_abilities(self) -> None:
+        """Пересобирает книгу заклинаний и умений по уровню."""
+        spell_ids = [
+            key
+            for key in self.class_data["spells"]
+            if key in SPELL_DATA and self.spell_allowed(key)
+        ]
+        if "channel" not in spell_ids:
+            spell_ids.append("channel")
+        chosen = set()
+        if self.bonus_spell in SPELL_DATA:
+            chosen.add(self.bonus_spell)
+        archetype_spell = self.archetype_data.get("spell")
+        if archetype_spell in SPELL_DATA and self.spell_allowed(archetype_spell):
+            chosen.add(archetype_spell)
+        for key in chosen:
+            if key not in spell_ids:
+                spell_ids.append(key)
+        for key in self.learned_spells:
+            if key in SPELL_DATA and key not in spell_ids:
+                spell_ids.append(key)
 
-        self.money = max(10, (2 * self.agility * self.lvl * 2))
+        self.spells = {}
+        for index, key in enumerate(spell_ids):
+            if key in chosen or key in self.learned_spells or index <= 1:
+                unlock = 1
+            elif index == 2:
+                unlock = 3
+            else:
+                unlock = 5
+            if self.level >= unlock:
+                self.spells[key] = Spell.from_data(key, unlock)
 
-        if not initial_weapon:
-            initial_weapon = Weapon("Медный кинжал", 10, durability=80.0)
-        self.equipment["weapon"] = initial_weapon
-        self.damage = (self.power + self.equipment["weapon"].value) * DAMAGE_MULTIPLIER
+        self.skills = {}
+        for index, key in enumerate(self.class_data["skills"]):
+            unlock = 1 if index == 0 else 4
+            if self.level >= unlock:
+                self.skills[key] = Skill.from_data(key, unlock)
 
-        self.mana = round_value(10 * self.wisdom * self.mana_mult)
-        self.max_mana = self.mana
+    def learn_spell(self, key: str) -> bool:
+        if key not in SPELL_DATA or key in self.spells:
+            return False
+        self.learned_spells.add(key)
+        self.refresh_abilities()
+        return key in self.spells
 
-        self.apply_race_class_abilities()
-        self.calc_additional_params()
-
-        self.negative_effects = {}
-        self.inventory = {}
-        self.spells = self.get_class_spells()
-        self.add_starter_quest()
-
-    def use_class_ability(self, enemy=None):
-        if self.player_class == "воин":
-            damage = self.damage * 2.2
-            enemy.take_damage(damage)
-            print(f"[bold red]Сокрушительный удар![/bold red] Нанесено {damage:.2f} урона!")
-        elif self.player_class == "маг":
-            self.mana += self.max_mana * 0.4
-            print("[bold cyan]Концентрация магии![/bold cyan] Восстановлено 40% маны")
-        elif self.player_class == "лучник":
-            self.crit_chance += 0.25
-            print("[bold yellow]Точный выстрел![/bold yellow] Шанс крита увеличен на 25%")
-        elif self.player_class == "плут":
-            print("[bold green]Теневой шаг![/bold green] Шанс уклонения увеличен на 40%")
-        elif self.player_class == "жрец":
-            heal_amount = self.max_hp * 0.35
-            self.take_health(heal_amount)
-            print(f"[bold white]Божественное исцеление![/bold white] Восстановлено {heal_amount} HP")
-        elif self.player_class == "некромант":
-            drain = enemy.hp * 0.15
-            enemy.take_damage(drain)
-            self.take_health(drain)
-            print(f"[bold purple]Похищение жизни![/bold purple] Вы забрали {drain:.2f} HP у врага")
-        elif self.player_class == "паладин":
-            self.damage *= 1.4
-            print("[bold yellow]Благословение оружия![/bold yellow] Урон увеличен на 40%")
-        elif self.player_class == "друид":
-            heal_amount = self.max_hp * 0.25
-            self.take_health(heal_amount)
-            self.mana += self.max_mana * 0.25
-            print("[bold green]Сила природы![/bold green] Восстановлено 25% HP и маны")
-
-    def get_class_spells(self):
-        base_spells = {
-            "ФАЕРБОЛЛ": AttackSpell(
-                spell_name="Фаерболл",
-                spell_desc="Наносит огненный урон",
-                mana_cost=round_value(25.0 * self.lvl * DAMAGE_MULTIPLIER),
-                spell_damage=round_value(40.0 * self.lvl * DAMAGE_MULTIPLIER),
-                element="огонь",
-            ),
-            "ЛЕДЯНОЙ ШТОРМ": AttackSpell(
-                spell_name="Ледяной шторм",
-                spell_desc="Наносит ледяной урон",
-                mana_cost=round_value(20.0 * self.lvl * DAMAGE_MULTIPLIER),
-                spell_damage=round_value(35.0 * self.lvl * DAMAGE_MULTIPLIER),
-                element="лед",
-            ),
-            "ИСЦЕЛЕНИЕ": HealthSpell(
-                spell_name="Исцеление",
-                spell_desc="Восстанавливает здоровье",
-                mana_cost=round_value(15.0 * self.lvl * DAMAGE_MULTIPLIER),
-                healing=round_value(25.0 * self.lvl * HEALING_MULTIPLIER),
-            ),
-            "МАЛОЕ ЗАПИТЫВАНИЕ": ManaSpell(
-                spell_name="Малое запитывание",
-                spell_desc="Восстанавливает ману",
-                mana=round_value(20.0 * self.lvl * HEALING_MULTIPLIER),
-            ),
-        }
-
-        class_spells = {
-            "маг": {
-                "МОЛНИЯ": AttackSpell(
-                    spell_name="Молния",
-                    spell_desc="Наносит урон электричеством",
-                    mana_cost=round_value(35.0 * self.lvl * DAMAGE_MULTIPLIER),
-                    spell_damage=round_value(50.0 * self.lvl * DAMAGE_MULTIPLIER),
-                    element="электричество",
-                ),
-                "ТЕЛЕПОРТАЦИЯ": ManaSpell(
-                    spell_name="Телепортация",
-                    spell_desc="Позволяет избежать боя",
-                    mana=round_value(40.0 * self.lvl * HEALING_MULTIPLIER),
-                    mana_cost=round_value(25.0 * self.lvl * DAMAGE_MULTIPLIER),
-                ),
-            },
-            "жрец": {
-                "ВОСКРЕШЕНИЕ": HealthSpell(
-                    spell_name="Воскрешение",
-                    spell_desc="Восстанавливает большое количество здоровья",
-                    mana_cost=round_value(40.0 * self.lvl * DAMAGE_MULTIPLIER),
-                    healing=round_value(80.0 * self.lvl * HEALING_MULTIPLIER),
-                ),
-                "СВЯТОЙ ЩИТ": HealthSpell(
-                    spell_name="Святой щит",
-                    spell_desc="Дает временную защиту",
-                    mana_cost=round_value(25.0 * self.lvl * DAMAGE_MULTIPLIER),
-                    healing=0,
-                ),
-            },
-            "некромант": {
-                "ВОЗЗЫВАНИЕ МЕРТВЕЦОВ": AttackSpell(
-                    spell_name="Воззвание мертвецов",
-                    spell_desc="Призывает скелетов для атаки",
-                    mana_cost=round_value(50.0 * self.lvl * DAMAGE_MULTIPLIER),
-                    spell_damage=round_value(60.0 * self.lvl * DAMAGE_MULTIPLIER),
-                    element="тьма",
-                ),
-                "ВЫСАСЫВАНИЕ ДУШИ": HealthSpell(
-                    spell_name="Высасывание души",
-                    spell_desc="Крадет здоровье у врага",
-                    mana_cost=round_value(35.0 * self.lvl * DAMAGE_MULTIPLIER),
-                    healing=round_value(40.0 * self.lvl * HEALING_MULTIPLIER),
-                ),
-            },
-            "паладин": {
-                "СВЯЩЕННЫЙ УДАР": AttackSpell(
-                    spell_name="Священный удар",
-                    spell_desc="Наносит урон светом",
-                    mana_cost=round_value(30.0 * self.lvl * DAMAGE_MULTIPLIER),
-                    spell_damage=round_value(45.0 * self.lvl * DAMAGE_MULTIPLIER),
-                    element="свет",
-                ),
-                "БЛАГОСЛОВЕНИЕ": HealthSpell(
-                    spell_name="Благословение",
-                    spell_desc="Исцеляет и усиливает",
-                    mana_cost=round_value(35.0 * self.lvl * DAMAGE_MULTIPLIER),
-                    healing=round_value(35.0 * self.lvl * HEALING_MULTIPLIER),
-                ),
-            },
-            "друид": {
-                "ГНЕВ ПРИРОДЫ": AttackSpell(
-                    spell_name="Гнев природы",
-                    spell_desc="Наносит урон природной стихией",
-                    mana_cost=round_value(25.0 * self.lvl * DAMAGE_MULTIPLIER),
-                    spell_damage=round_value(40.0 * self.lvl * DAMAGE_MULTIPLIER),
-                    element="природа",
-                ),
-                "ЦЕЛИТЕЛЬНЫЙ РОСТ": HealthSpell(
-                    spell_name="Целительный рост",
-                    spell_desc="Исцеляет союзников",
-                    mana_cost=round_value(20.0 * self.lvl * DAMAGE_MULTIPLIER),
-                    healing=round_value(30.0 * self.lvl * HEALING_MULTIPLIER),
-                ),
-            },
-        }
-
-        spells = base_spells
-        spells.update(class_spells.get(self.player_class, {}))
-        return spells
-
-    def apply_race_class_abilities(self):
-        if self.race == "человек":
-            self.passive_abilities.append(
-                PassiveAbility(
-                    name="Универсал",
-                    desc="Каждый гейм-мув вы получаете дополнительную ману, монеты или XP.",
-                    param="random_additional_param",
-                    value=8,
-                )
-            )
-        elif self.race == "хоббит":
-            self.passive_abilities.append(
-                PassiveAbility(
-                    name="Скидка",
-                    desc="Хоббиты обожают деньги и всегда могут получить скидку (25%).",
-                    param="discount",
-                    value=25,
-                )
-            )
-        elif self.race == "орк":
-            self.passive_abilities.append(
-                PassiveAbility(
-                    name="Стойкость",
-                    desc=f"Орочье наследие сделало вас невероятно стойким. Вы можете уходить в минус на {40 * self.lvl}HP.",
-                    param="health_fortitude",
-                    value=40,
-                )
-            )
-        elif self.race == "эльф":
-            self.passive_abilities.append(
-                PassiveAbility(
-                    name="Мания маны",
-                    desc="Эльфийская душа позволяет вам получить ману за убийство врага.",
-                    param="mana_loot",
-                    value=1.5,
-                )
-            )
-        elif self.race == "гном":
-            self.passive_abilities.append(
-                PassiveAbility(
-                    name="Инженер",
-                    desc="Гномы могут чинить оружие без затрат",
-                    param="free_repair",
-                    value=True,
-                )
-            )
-        elif self.race == "дварф":
-            self.passive_abilities.append(
-                PassiveAbility(
-                    name="Каменная кожа",
-                    desc="Дварфы получают меньше урона",
-                    param="damage_reduction",
-                    value=0.12,
-                )
-            )
-        elif self.race == "демон":
-            self.passive_abilities.append(
-                PassiveAbility(
-                    name="Огненная аура",
-                    desc="Демоны наносят дополнительный огненный урон",
-                    param="fire_damage",
-                    value=8,
-                )
-            )
-
-        if self.player_class == "лучник":
-            self.passive_abilities.append(
-                PassiveAbility(
-                    name="Меткий выстрел",
-                    desc="Увеличивает шанс критического удара",
-                    param="crit_chance",
-                    value=0.08,
-                )
-            )
-        elif self.player_class == "плут":
-            self.passive_abilities.append(
-                PassiveAbility(
-                    name="Скрытность",
-                    desc="Позволяет избегать урона",
-                    param="dodge_chance",
-                    value=0.15,
-                )
-            )
-        elif self.player_class == "жрец":
-            self.passive_abilities.append(
-                PassiveAbility(
-                    name="Божественная защита",
-                    desc="Уменьшает получаемый урон",
-                    param="damage_reduction",
-                    value=0.08,
-                )
-            )
-        elif self.player_class == "паладин":
-            self.passive_abilities.append(
-                PassiveAbility(
-                    name="Светлая аура",
-                    desc="Увеличивает сопротивление темной магии",
-                    param="dark_resist",
-                    value=0.25,
-                )
-            )
-        elif self.player_class == "друид":
-            self.passive_abilities.append(
-                PassiveAbility(
-                    name="Единение с природой",
-                    desc="Увеличивает эффективность в природных зонах",
-                    param="nature_boost",
-                    value=0.15,
-                )
-            )
-
-    def calc_additional_params(self):
-        if self.race == "эльф":
-            self.damage = round_value(self.damage * 0.95)
-        elif self.race == "орк":
-            self.damage = round_value(self.damage * 1.2)
-        elif self.race == "хоббит":
-            self.damage = round_value(self.damage * 0.85)
-            self.mana = round_value(self.mana * 0.9)
-
-    def calc_damage(self):
-        base_damage = self.power + self.equipment["weapon"].value
-        crit_roll = randint(1, 100)
-        is_crit = crit_roll <= (self.crit_chance * 100)
-
-        if is_crit:
-            damage = round_value(base_damage * self.crit_multiplier)
-            return damage, True
-        return round_value(base_damage), False
-
-    def level_up(self):
-        self.lvl += 1
-        self.xp_to_next = round_value(self.lvl * 1000 * XP_MULTIPLIER)
-
-        for ability in self.passive_abilities:
-            if ability.value > 0:
-                ability.value = round_value(ability.value * 1.08)
-
-        self.max_hp = round_value(self.max_hp * 1.15)
-        self.hp = self.max_hp
-        self.max_mana = round_value(self.max_mana * 1.2)
-        self.mana = self.max_mana
+    def level_up(self) -> dict:
+        """Повышает уровень и возвращает сводку изменений."""
+        old_spells = set(self.spells)
+        old_skills = set(self.skills)
+        self.level += 1
+        self.xp_to_next = self._xp_needed(self.level)
         self.power += 1
         self.agility += 1
         self.wisdom += 1
+        self.endurance += 1
+        hp_gain = 6 + self.level * 2 + self.endurance // 2
+        mana_gain = 4 + self.level
+        self.max_hp += hp_gain
+        self.max_mana += mana_gain
+        self.hp = min(self.max_hp, self.hp + hp_gain + int(self.max_hp * 0.25))
+        self.mana = min(self.max_mana, self.mana + mana_gain + int(self.max_mana * 0.3))
+        self.refresh_abilities()
+        new_spells = [
+            spell.name for key, spell in self.spells.items() if key not in old_spells
+        ]
+        new_skills = [
+            skill.name for key, skill in self.skills.items() if key not in old_skills
+        ]
+        return {
+            "level": self.level,
+            "hp": hp_gain,
+            "mana": mana_gain,
+            "spells": new_spells,
+            "skills": new_skills,
+        }
 
-        self.spells = self.get_class_spells()
-        self.xp = 0
-        print(f"[bold green]Вы достигли {self.lvl} уровня![/bold green]")
+    # --- производные характеристики ----------------------------------
 
-    def apply_negative_effect(self, effect_name: str, effect_damage: str):
-        self.negative_effects[f"{effect_name}#{len(self.negative_effects)}"] = effect_damage
+    @property
+    def uses_magic(self) -> bool:
+        return self.player_class in MAGIC_CLASSES
 
-    def is_dead(self):
+    @property
+    def weapon(self) -> Weapon | None:
+        item = self.equipment.get("weapon")
+        return item if isinstance(item, Weapon) else None
+
+    @property
+    def armor_item(self) -> Armor | None:
+        item = self.equipment.get("armor")
+        return item if isinstance(item, Armor) else None
+
+    @property
+    def armor(self) -> float:
+        value = self.armor_item.defense if self.armor_item else 0.0
+        value += self.endurance * 0.25
+        value += self.school_data.get("armor", 0.0)
+        if self.race == "гном":
+            value += 3
+        if self.has_effect("защита"):
+            value *= 1.0 + STATUS_DATA["защита"]["power"]
+        return value
+
+    @property
+    def crit_chance(self) -> float:
+        chance = 0.05 + self.agility * 0.012 + self.race_data.get("crit", 0)
+        chance += self.archetype_data.get("crit", 0.0)
+        chance += self.school_data.get("crit", 0.0)
+        if self.weapon:
+            chance += self.weapon.crit_bonus
+        if self.race == "хоббит":
+            chance += 0.02
+        return min(0.55, chance)
+
+    @property
+    def crit_multiplier(self) -> float:
+        return CRIT_MULTIPLIER
+
+    @property
+    def dodge_chance(self) -> float:
+        chance = self.agility * 0.008
+        chance += self.school_data.get("dodge", 0.0)
+        if self.has_effect("уклонение"):
+            chance += STATUS_DATA["уклонение"]["power"]
+        return min(0.45, chance)
+
+    @property
+    def damage_reduction(self) -> float:
+        value = 0.10 if self.race == "дварф" else 0.0
+        value += self.race_data.get("damage_taken", 0.0)
+        if self.has_effect("защита"):
+            value += STATUS_DATA["защита"]["power"]
+        return min(0.6, value)
+
+    def physical_power(self) -> float:
+        weapon_damage = self.weapon.damage if self.weapon else 3.0
+        base = weapon_damage + self.power * 1.5
+        return base * (1.0 + self.school_data.get("physical", 0.0))
+
+    def spell_multiplier(self) -> float:
+        value = 1.0 + self.wisdom * 0.03 + self.level * 0.02
+        value += self.race_data.get("spell_bonus", 0.15 if self.race == "эльф" else 0.0)
+        if self.uses_magic:
+            value += self.school_data.get("damage", 0.0)
+        if self.has_effect("благословение"):
+            value += STATUS_DATA["благословение"]["power"]
+        return value
+
+    def spell_damage(self, spell: Spell) -> float:
+        base = spell.base + self.level * 2.5 + self.wisdom * 1.1
+        if self.uses_magic and spell.school == self.school:
+            base *= 1.05
+        return base * self.spell_multiplier()
+
+    def spell_heal(self, spell: Spell) -> float:
+        base = (spell.base or 0) + self.level * 4 + self.wisdom * 1.6
+        base *= 1 + self.wisdom * 0.01 + self.school_data.get("heal", 0.0)
+        if self.uses_magic and spell.school == self.school:
+            base *= 1.05
+        return base
+
+    def spell_shield(self, spell: Spell) -> float:
+        amount = spell.base + self.level * 3 + self.wisdom
+        amount *= 1 + self.school_data.get("shield", 0.0)
+        if self.uses_magic and spell.school == self.school:
+            amount *= 1.05
+        return amount
+
+    def skill_power(self, skill_key: str) -> float:
+        data = SKILL_DATA[skill_key]
+        if data.get("kind") in ("heal", "mana", "shield", "heal_over_time"):
+            return self.max_hp * data.get("power", 0.0) + self.wisdom * 2
+        multiplier = data.get("mult", 1.0)
+        scaling = data.get("scaling", "power")
+        if scaling == "wisdom":
+            base = self.physical_power() * 0.55 + self.wisdom * 3.0
+        elif scaling == "agility":
+            base = self.physical_power() * 0.9 + self.agility * 1.4
+        else:
+            base = self.physical_power() + self.power
+        return base * multiplier * (1 + self.level * 0.01)
+
+    def attack_roll(self, rng: Random) -> tuple[float, bool, str | None]:
+        base = self.physical_power()
+        damage = base * rng.uniform(1 - DAMAGE_VARIANCE, 1 + DAMAGE_VARIANCE)
+        if self.has_effect("ярость"):
+            damage *= 1.0 + STATUS_DATA["ярость"]["power"]
+        if self.has_effect("слабость"):
+            damage *= 1.0 - STATUS_DATA["слабость"]["power"]
+        crit = rng.random() < self.crit_chance
+        if crit:
+            damage *= self.crit_multiplier
+            self.stats["crits"] += 1
+        element = self.weapon.element if self.weapon else None
+        if element:
+            damage *= 1.0 + self.race_data.get("element_bonus", {}).get(element, 0.0)
+        return damage, crit, element
+
+    # --- ресурсы ------------------------------------------------------
+
+    def take_damage(
+        self,
+        amount: float,
+        element: str | None = None,
+        ignore_armor: bool = False,
+        ignore_shield: bool = False,
+    ) -> dict:
+        amount = max(0.0, float(amount))
+        if element and self.armor_item:
+            resist = self.armor_item.element_resist.get(element, 0) / 100.0
+            amount *= max(0.0, 1.0 - resist)
+        if not ignore_armor:
+            armor = self.armor
+            amount *= 1.0 - min(0.70, armor / (armor + 45))
+        amount *= 1.0 - self.damage_reduction
+        if self.has_effect("проклятие"):
+            amount *= 1.0 + STATUS_DATA["проклятие"]["power"]
+        absorbed = 0.0
+        if not ignore_shield and self.shield > 0:
+            absorbed = min(amount, self.shield)
+            self.shield -= absorbed
+            amount -= absorbed
+        actual = min(self.hp, amount)
+        self.hp = max(0.0, self.hp - amount)
+        self.stats["damage_taken"] += actual
+        return {
+            "damage": actual,
+            "absorbed": absorbed,
+            "died": self.hp <= 0,
+        }
+
+    def apply_raw_damage(self, amount: float) -> float:
+        actual = min(self.hp, max(0.0, amount))
+        self.hp = max(0.0, self.hp - amount)
+        return actual
+
+    def take_health(self, amount: float) -> float:
+        before = self.hp
+        self.hp = min(self.max_hp, self.hp + max(0.0, amount))
+        return self.hp - before
+
+    def restore_mana(self, amount: float) -> float:
+        before = self.mana
+        self.mana = min(self.max_mana, self.mana + max(0.0, amount))
+        return self.mana - before
+
+    def add_shield(self, amount: float) -> float:
+        self.shield = max(0.0, self.shield + amount)
+        return self.shield
+
+    def is_dead(self) -> bool:
         return self.hp <= 0
 
-    def take_damage(self, damage: float):
-        reduction = 0
-        for ability in self.passive_abilities:
-            if ability.param == "damage_reduction":
-                reduction += ability.value
+    @property
+    def alive(self) -> bool:
+        return self.hp > 0
 
-        damage = max(1, damage * (1 - reduction))
-        self.hp = round_value(max(0, self.hp - damage))
-        self.stats["damage_dealt"] += damage
+    def regen(self) -> None:
+        self.take_health(self.max_hp * 0.03)
+        self.restore_mana(self.max_mana * 0.05)
 
-    def take_health(self, health: float):
-        self.hp = min(self.max_hp, self.hp + health)
-        self.hp = round_value(self.hp)
+    # --- эффекты ------------------------------------------------------
 
-    def regen_resources(self):
-        self.hp = min(self.max_hp, self.hp + self.max_hp * 0.05)
-        self.mana = min(self.max_mana, self.mana + self.max_mana * 0.1)
-        self.hp = round_value(self.hp)
-        self.mana = round_value(self.mana)
-
-    def get_current_weapon(self):
-        return self.equipment["weapon"]
-
-    def pickup_item(self, item: Item):
-        if item.type == "material":
-            self.crafting_materials[item.name] = self.crafting_materials.get(item.name, 0) + 1
+    def add_effect(
+        self, key: str, potency: float | None = None, turns: int | None = None
+    ) -> Effect | None:
+        data = STATUS_DATA.get(key)
+        if not data:
+            return None
+        effect = self.effects.get(key)
+        if effect:
+            effect.turns = max(effect.turns, turns or data["duration"])
+            if potency is not None:
+                effect.potency = max(effect.potency, potency)
         else:
-            self.inventory[item.name] = item
-
-    def drop_item(self, item_name: str):
-        if item_name in self.inventory:
-            del self.inventory[item_name]
-
-    def equip_item(self, item_name: str):
-        if item_name in self.inventory:
-            item = self.inventory[item_name]
-            if item.type in self.equipment:
-                old_item = self.equipment[item.type]
-                if old_item:
-                    self.inventory[old_item.name] = old_item
-                self.equipment[item.type] = item
-                del self.inventory[item_name]
-                return True
-        return False
-
-    def add_quest(self, quest_id: str):
-        if quest_id in QUESTS and quest_id not in self.quests:
-            quest_data = QUESTS[quest_id]
-            self.quests[quest_id] = Quest(
-                quest_id,
-                quest_data["name"],
-                quest_data["description"],
-                quest_data["reward"],
-                quest_data.get("required", 1)
+            effect = Effect(
+                key,
+                int(turns or data["duration"]),
+                float(potency if potency is not None else data["power"]),
             )
-            return True
-        return False
+            self.effects[key] = effect
+        return effect
 
-    def complete_quest(self, quest_id: str):
-        if quest_id in self.quests and not self.quests[quest_id].completed:
-            quest = self.quests[quest_id]
-            quest.completed = True
+    def remove_effect(self, key: str) -> bool:
+        return self.effects.pop(key, None) is not None
 
-            reward = quest.reward
-            self.xp += reward.get("xp", 0)
-            self.money += reward.get("money", 0)
-            self.stats["gold_earned"] += reward.get("money", 0)
-            self.stats["quests_completed"] += 1
+    def has_effect(self, key: str) -> bool:
+        return key in self.effects
 
-            if "item" in reward:
-                self.pickup_item(Item(reward["item"], "armor", randint(5, 15)))
+    def consume_control(self) -> str | None:
+        for key in ("оглушение", "заморозка"):
+            if key in self.effects:
+                effect = self.effects.pop(key)
+                return effect.name
+        return None
 
-            if "reputation" in reward:
-                for faction, points in reward["reputation"].items():
-                    if faction in self.factions:
-                        self.factions[faction]["отношение"] = min(100, self.factions[faction]["отношение"] + points)
+    def clear_debuffs(self) -> list[str]:
+        removed = []
+        for key in ("яд", "горение", "кровотечение", "слабость", "проклятие"):
+            if key in self.effects:
+                self.effects.pop(key)
+                removed.append(STATUS_DATA[key]["name"])
+        return removed
 
-            if quest_id == "начало":
-                self.story_progress = 1
-            elif quest_id == "некроманты":
-                self.story_progress = 2
-            elif quest_id == "артефакт":
-                self.story_progress = 3
-            elif quest_id == "дракон":
-                self.story_progress = 5
+    def tick_effects(self) -> list[dict]:
+        events: list[dict] = []
+        for key in list(self.effects):
+            effect = self.effects[key]
+            data = STATUS_DATA.get(key, {})
+            kind = data.get("kind")
+            if kind == "dot":
+                damage = self.max_hp * effect.potency
+                actual = self.apply_raw_damage(damage)
+                self.stats["damage_taken"] += actual
+                events.append(
+                    {
+                        "kind": "dot",
+                        "text": f"{effect.name} наносит {actual:.0f} урона.",
+                        "value": actual,
+                        "target": "player",
+                        "element": key,
+                    }
+                )
+            elif kind == "regen":
+                healed = self.take_health(self.max_hp * effect.potency)
+                events.append(
+                    {
+                        "kind": "regen",
+                        "text": f"Регенерация восстанавливает {healed:.0f} HP.",
+                        "value": healed,
+                        "target": "player",
+                        "element": "природа",
+                    }
+                )
+            effect.turns -= 1
+            if effect.turns <= 0:
+                events.append(
+                    {
+                        "kind": "expire",
+                        "text": f"Эффект «{effect.name}» закончился.",
+                        "target": "player",
+                    }
+                )
+                del self.effects[key]
+        return events
 
-            # Добавление следующего квеста в цепочке
-            next_quest = QUEST_CHAINS.get(quest_id)
-            if next_quest and next_quest not in self.quests:
-                self.add_quest(next_quest)
+    def tick_cooldowns(self) -> None:
+        for skill in self.skills.values():
+            if skill.remaining > 0:
+                skill.remaining -= 1
 
-            return True
-        return False
+    # --- инвентарь ----------------------------------------------------
 
-    def add_starter_quest(self):
-        self.add_quest("начало")
+    def pickup(self, item: Item) -> str:
+        key = item.name
+        number = 2
+        while key in self.inventory:
+            key = f"{item.name} ({number})"
+            number += 1
+        self.inventory[key] = item
+        return key
 
-    def craft_item(self, item_name: str):
-        if item_name in CRAFT_RECIPES:
-            recipe = CRAFT_RECIPES[item_name]
-            for material, amount in recipe.items():
-                if self.crafting_materials.get(material, 0) < amount:
-                    return False
+    def inventory_item(self, key: str) -> Item | None:
+        return self.inventory.get(key)
 
-            for material, amount in recipe.items():
-                self.crafting_materials[material] -= amount
-                if self.crafting_materials[material] <= 0:
-                    del self.crafting_materials[material]
+    def drop(self, key: str) -> bool:
+        return self.inventory.pop(key, None) is not None
 
-            crafted_item = None
-            if item_name.startswith("Зелье"):
-                crafted_item = Item(item_name, "consumable", randint(20, 50) * self.lvl)
-            elif item_name.startswith("Стальной"):
-                crafted_item = Weapon(item_name, 15 + self.lvl * 2, 4)
-            elif item_name.startswith("Мифриловые"):
-                crafted_item = Armor(item_name, 20 + self.lvl * 3, "armor")
+    def equip(self, key: str) -> Item | None:
+        item = self.inventory.get(key)
+        if not item or item.type not in ("weapon", "armor", "amulet", "ring"):
+            return None
+        del self.inventory[key]
+        old = self.equipment.get(item.type)
+        self.equipment[item.type] = item
+        if old:
+            self.pickup(old)
+        return old
 
-            if crafted_item:
-                self.pickup_item(crafted_item)
-                return True
-        return False
+    def use_consumable(self, key: str) -> dict | None:
+        item = self.inventory.get(key)
+        if not item or item.type != "consumable":
+            return None
+        name = item.name
+        if name == "Зелье здоровья":
+            healed = self.take_health(item.value)
+            result = {
+                "kind": "heal",
+                "value": healed,
+                "text": f"Восстановлено {healed:.0f} HP.",
+            }
+        elif name == "Зелье маны":
+            restored = self.restore_mana(item.value)
+            result = {
+                "kind": "mana",
+                "value": restored,
+                "text": f"Восстановлено {restored:.0f} маны.",
+            }
+        elif name == "Эликсир":
+            healed = self.take_health(70)
+            restored = self.restore_mana(50)
+            result = {
+                "kind": "heal",
+                "value": healed,
+                "text": f"Эликсир: +{healed:.0f} HP, +{restored:.0f} маны.",
+            }
+        elif name == "Противоядие":
+            removed = self.clear_debuffs()
+            result = {
+                "kind": "cure",
+                "value": 0,
+                "text": "Сняты эффекты: "
+                + (", ".join(removed) if removed else "нечего снимать."),
+            }
+        elif name == "Бомба":
+            result = {
+                "kind": "bomb",
+                "value": item.value,
+                "element": "огонь",
+                "text": f"Бомба взрывается: {item.value:.0f} урона огнём.",
+            }
+            del self.inventory[key]
+            return result
+        else:
+            return None
+        del self.inventory[key]
+        return result
 
-    def get_story_progress(self):
+    # --- квесты -------------------------------------------------------
+
+    def quest_requirements_met(self, quest_id: str) -> bool:
+        data = QUEST_DATA.get(quest_id, {})
+        requires = data.get("requires", ())
+        if isinstance(requires, str):
+            requires = (requires,)
+        return all(
+            required in self.quests and self.quests[required].completed
+            for required in requires
+        )
+
+    def add_quest(self, quest_id: str, check_requirements: bool = True) -> Quest | None:
+        if quest_id not in QUEST_DATA or quest_id in self.quests:
+            return None
+        if check_requirements and not self.quest_requirements_met(quest_id):
+            return None
+        quest = Quest.from_data(quest_id)
+        self.quests[quest_id] = quest
+        return quest
+
+    def complete_quest(self, quest_id: str) -> Quest | None:
+        quest = self.quests.get(quest_id)
+        if (
+            not quest
+            or quest.completed
+            and quest.progress >= quest.count
+            and self.flags.get(f"reward:{quest_id}")
+        ):
+            return None
+        if self.flags.get(f"reward:{quest_id}"):
+            return None
+        quest.completed = True
+        quest.progress = quest.count
+        self.flags[f"reward:{quest_id}"] = True
+        self.stats["quests_completed"] += 1
+
+        reward = quest.reward
+        self.xp += int(reward.get("xp", 0))
+        self.gold += int(reward.get("gold", 0))
+        self.stats["gold_earned"] += int(reward.get("gold", 0))
+        if reward.get("item"):
+            item_name = reward["item"]
+            if item_name in CONSUMABLES:
+                self.pickup(make_consumable(item_name))
+            elif item_name in {
+                name for names in ARMOR_NAMES.values() for name in names
+            }:
+                self.pickup(make_armor(item_name, max(2, self.level), "rare"))
+            elif (
+                item_name in {name for names in WEAPON_NAMES.values() for name in names}
+                or item_name in STARTER_WEAPONS
+            ):
+                self.pickup(make_weapon(item_name, max(2, self.level), "rare"))
+            else:
+                self.pickup(Item(item_name, "misc", 10, "Награда за задание."))
+        for faction, points in quest.reputation.items():
+            if faction in self.factions:
+                self.factions[faction]["relation"] = min(
+                    100, self.factions[faction]["relation"] + points
+                )
+        chapter = {
+            "start": 1,
+            "necromancers": 2,
+            "artifact": 3,
+            "dragon": 4,
+            "citadel_heart": 5,
+            "epilogue": 6,
+        }.get(quest_id)
+        if chapter:
+            self.story_progress = max(self.story_progress, chapter)
+        return quest
+
+    def advance_quests(
+        self, kind: str, target: str, location: str | None = None
+    ) -> list[Quest]:
+        completed: list[Quest] = []
+        for quest in list(self.quests.values()):
+            if quest.completed or quest.kind != kind:
+                continue
+            if quest.target != target:
+                continue
+            if quest.location and quest.location != location:
+                continue
+            if quest.advance():
+                completed.append(quest)
+        return completed
+
+    def story(self) -> str:
         return STORY_PROGRESS[min(self.story_progress, len(STORY_PROGRESS) - 1)]
+
+    # --- крафт --------------------------------------------------------
+
+    def can_craft(self, recipe: dict[str, int]) -> bool:
+        return all(
+            self.materials.get(name, 0) >= amount for name, amount in recipe.items()
+        )
+
+    def craft(self, name: str) -> Item | None:
+        from gamecore.constants import CRAFT_RECIPES
+
+        recipe = CRAFT_RECIPES.get(name)
+        if not recipe or not self.can_craft(recipe):
+            return None
+        for material, amount in recipe.items():
+            self.materials[material] -= amount
+            if self.materials[material] <= 0:
+                del self.materials[material]
+        if name in CONSUMABLES:
+            item = make_consumable(name)
+        elif name == "Стальной меч":
+            item = make_weapon("Стальной меч", max(2, self.level), "rare")
+        elif name == "Кольчуга":
+            item = make_armor("Кольчуга", max(2, self.level), "rare")
+        elif name == "Мифриловая броня":
+            item = make_armor("Мифриловая броня", max(4, self.level), "epic")
+        else:
+            item = Item(name, "misc", 5, "Созданный предмет.")
+        self.pickup(item)
+        return item
+
+    # --- сохранение ---------------------------------------------------
+
+    def to_dict(self) -> dict:
+        return {
+            "name": self.name,
+            "race": self.race,
+            "class": self.player_class,
+            "school": self.school,
+            "archetype": self.archetype,
+            "bonus_spell": self.bonus_spell,
+            "learned_spells": sorted(self.learned_spells),
+            "level": self.level,
+            "xp": self.xp,
+            "xp_to_next": self.xp_to_next,
+            "power": self.power,
+            "agility": self.agility,
+            "wisdom": self.wisdom,
+            "endurance": self.endurance,
+            "hp": self.hp,
+            "max_hp": self.max_hp,
+            "mana": self.mana,
+            "max_mana": self.max_mana,
+            "gold": self.gold,
+            "shield": self.shield,
+            "fury_available": self.fury_available,
+            "equipment": {
+                slot: (item.to_dict() if item else None)
+                for slot, item in self.equipment.items()
+            },
+            "inventory": [item.to_dict() for item in self.inventory.values()],
+            "materials": self.materials,
+            "quests": {qid: quest.to_dict() for qid, quest in self.quests.items()},
+            "factions": self.factions,
+            "flags": self.flags,
+            "story_progress": self.story_progress,
+            "stats": self.stats,
+            "skills": [skill.to_dict() for skill in self.skills.values()],
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> Player:
+        player = cls(
+            data.get("name", "Безымянный"),
+            data.get("race", "человек"),
+            data.get("class", "воин"),
+            int(data.get("power_base", 0)) or 5,
+            int(data.get("agility_base", 0)) or 5,
+            int(data.get("wisdom_base", 0)) or 5,
+            data.get("school") or None,
+            data.get("archetype") or None,
+            data.get("bonus_spell") or None,
+            int(data.get("endurance_base", 0)) or 5,
+        )
+        for attribute in (
+            "level",
+            "xp",
+            "xp_to_next",
+            "power",
+            "agility",
+            "wisdom",
+            "endurance",
+            "hp",
+            "max_hp",
+            "mana",
+            "max_mana",
+            "gold",
+            "shield",
+            "fury_available",
+            "materials",
+            "flags",
+            "story_progress",
+            "stats",
+        ):
+            if attribute in data:
+                setattr(player, attribute, data[attribute])
+        player.equipment = {"weapon": None, "armor": None, "amulet": None, "ring": None}
+        for slot, item_data in (data.get("equipment") or {}).items():
+            if item_data:
+                player.equipment[slot] = Item.from_dict(item_data)
+        player.inventory = {}
+        for item_data in data.get("inventory", []):
+            item = Item.from_dict(item_data)
+            player.pickup(item)
+        player.learned_spells = set(data.get("learned_spells", []))
+        player.refresh_abilities()
+        for skill_data in data.get("skills", []):
+            key = skill_data.get("key")
+            if key in player.skills:
+                player.skills[key].remaining = int(skill_data.get("remaining", 0))
+        player.quests = {}
+        for quest_id, quest_data in (data.get("quests") or {}).items():
+            player.quests[quest_id] = Quest.from_dict(quest_id, quest_data)
+        for name, info in (data.get("factions") or {}).items():
+            if name in player.factions and isinstance(info, dict):
+                player.factions[name]["relation"] = int(
+                    info.get("relation", player.factions[name]["relation"])
+                )
+        return player
+
+
+# ---------------------------------------------------------------------------
+# Враги
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class Intent:
+    kind: str
+    key: str
+    name: str
+    desc: str
+    element: str | None = None
+    power: float = 1.0
+    ability: dict | None = None
+
+    @property
+    def charge(self) -> bool:
+        return self.kind == "charge"
+
+    def text(self) -> str:
+        if self.kind == "attack":
+            return f"Намерение: атака ({self.name})"
+        if self.kind == "charge":
+            return f"Намерение: готовит «{self.name}»"
+        if self.kind == "release":
+            return f"Намерение: обрушивает «{self.name}»"
+        return f"Намерение: {self.name}"
+
+
+class Enemy:
+    """Противник, собранный из архетипа и шаблона."""
+
+    def __init__(
+        self,
+        player: Player,
+        name: str,
+        terrain: str | None = None,
+        rng: Random | None = None,
+    ) -> None:
+        rng = rng or Random()
+        template = ENEMY_TYPES.get(name, ENEMY_TYPES["Разбойник"])
+        archetype = ARCHETYPES[template["arch"]]
+        self.name = name
+        self.terrain = terrain
+        self.template = template
+        self.arch_key = template["arch"]
+        self.arch_data = archetype
+        self.element = template.get("element")
+        self.tags = set(template.get("tags", []))
+        self.boss = bool(template.get("boss", False))
+        self.tier = int(template.get("tier", 1))
+        self.lore = template.get("lore", "")
+
+        if self.boss and name == "Дракон":
+            self.level = max(6, player.level + 2)
+        else:
+            self.level = max(1, player.level + self.tier - 1 + rng.randint(-1, 1))
+        self.danger = max(1, min(5, self.tier + rng.randint(0, 1)))
+
+        base_hp = 38 + self.level * 15 + self.danger * 5
+        self.max_hp = round(base_hp * archetype["hp"] * (1.7 if self.boss else 1.0))
+        self.max_hp = max(24, self.max_hp)
+        self.hp = float(self.max_hp)
+
+        base_damage = 8 + self.level * 2.6 + self.danger * 1.6
+        self.damage = round(
+            base_damage * archetype["damage"] * (1.25 if self.boss else 1.0), 1
+        )
+        self.armor = round((2 + self.level * 1.5 + self.danger) * archetype["armor"], 1)
+        self.crit_chance = 0.05 + self.danger * 0.01
+        self.dodge_chance = min(0.2, 0.02 * self.danger)
+        self.resistances = dict(archetype.get("resist", {}))
+
+        self.effects: dict[str, Effect] = {}
+        self.abilities: list[str] = [
+            key for key in archetype["abilities"] if key in ENEMY_ABILITIES
+        ]
+        if self.boss and "summon" not in self.abilities:
+            self.abilities.append("summon")
+        self.cooldowns: dict[str, int] = {key: 0 for key in self.abilities}
+        self.charging: str | None = None
+        self.intent: Intent | None = None
+        self.stats: dict = {}
+        self.xp = int(
+            (18 + self.level * 7 + self.danger * 5 + self.tier * 6)
+            * archetype["xp"]
+            * (2.0 if self.boss else 1.0)
+        )
+        self.gold = int(
+            (6 + self.level * 3 + self.danger * 3 + self.tier * 4)
+            * (3.0 if self.boss else 1.0)
+        )
+
+    @property
+    def hp_ratio(self) -> float:
+        return max(0.0, min(1.0, self.hp / self.max_hp))
+
+    @property
+    def alive(self) -> bool:
+        return self.hp > 0
+
+    # --- бой ----------------------------------------------------------
+
+    def choose_intent(self, rng: Random, player: Player | None = None) -> Intent:
+        if self.charging:
+            key = self.charging
+            data = ENEMY_ABILITIES[key]
+            self.intent = Intent(
+                "release",
+                key,
+                data["name"],
+                "Обрушивает накопленную силу.",
+                data.get("element"),
+                data.get("power", 1.0),
+                data,
+            )
+            return self.intent
+
+        if (
+            self.hp_ratio < 0.35
+            and "summon" in self.abilities
+            and self.cooldowns.get("summon", 0) <= 0
+        ):
+            data = ENEMY_ABILITIES["summon"]
+            self.intent = Intent(
+                "heal", "summon", data["name"], data["desc"], None, data["power"], data
+            )
+            return self.intent
+
+        usable = [
+            key
+            for key in self.abilities
+            if self.cooldowns.get(key, 0) <= 0
+            and not (key == "roar" and self.has_effect("ярость"))
+            and not (key == "curse" and player and player.has_effect("проклятие"))
+            and not (key == "poison_cloud" and player and player.has_effect("яд"))
+        ]
+        ability_chance = 0.62 if self.boss else 0.45
+        if usable and rng.random() < ability_chance:
+            key = rng.choice(usable)
+            data = ENEMY_ABILITIES[key]
+            kind = "charge" if data.get("charge") else "ability"
+            self.intent = Intent(
+                kind,
+                key,
+                data["name"],
+                data["desc"],
+                data.get("element"),
+                data.get("power", 1.0),
+                data,
+            )
+        else:
+            self.intent = Intent(
+                "attack",
+                "attack",
+                "обычная атака",
+                "Простой удар.",
+                self.element,
+                1.0,
+                None,
+            )
+        return self.intent
+
+    def begin_ability(self, key: str) -> dict:
+        data = ENEMY_ABILITIES[key]
+        self.cooldowns[key] = int(data.get("cooldown", 0))
+        if data.get("charge"):
+            self.charging = key
+        return data
+
+    def clear_charge(self) -> None:
+        self.charging = None
+
+    def tick_cooldowns(self) -> None:
+        for key in self.cooldowns:
+            if self.cooldowns[key] > 0:
+                self.cooldowns[key] -= 1
+
+    def attack_roll(self, rng: Random) -> tuple[float, bool]:
+        damage = self.damage * rng.uniform(0.85, 1.15)
+        if self.has_effect("ярость"):
+            damage *= 1.0 + STATUS_DATA["ярость"]["power"]
+        if self.has_effect("слабость"):
+            damage *= 1.0 - STATUS_DATA["слабость"]["power"]
+        crit = rng.random() < self.crit_chance
+        if crit:
+            damage *= 1.5
+        return damage, crit
+
+    def take_damage(self, amount: float) -> float:
+        amount = max(0.0, float(amount))
+        actual = min(self.hp, amount)
+        self.hp = max(0.0, self.hp - amount)
+        return actual
+
+    def take_health(self, amount: float) -> float:
+        before = self.hp
+        self.hp = min(self.max_hp, self.hp + max(0.0, amount))
+        return self.hp - before
+
+    def add_effect(
+        self, key: str, potency: float | None = None, turns: int | None = None
+    ) -> Effect | None:
+        data = STATUS_DATA.get(key)
+        if not data:
+            return None
+        effect = self.effects.get(key)
+        if effect:
+            effect.turns = max(effect.turns, turns or data["duration"])
+            if potency is not None:
+                effect.potency = max(effect.potency, potency)
+        else:
+            effect = Effect(
+                key,
+                int(turns or data["duration"]),
+                float(potency if potency is not None else data["power"]),
+            )
+            self.effects[key] = effect
+        return effect
+
+    def has_effect(self, key: str) -> bool:
+        return key in self.effects
+
+    def consume_control(self) -> str | None:
+        for key in ("оглушение", "заморозка"):
+            if key in self.effects:
+                effect = self.effects.pop(key)
+                return effect.name
+        return None
+
+    def tick_effects(self) -> list[dict]:
+        events: list[dict] = []
+        for key in list(self.effects):
+            effect = self.effects[key]
+            data = STATUS_DATA.get(key, {})
+            if data.get("kind") == "dot":
+                damage = self.max_hp * effect.potency
+                actual = self.take_damage(damage)
+                events.append(
+                    {
+                        "kind": "dot",
+                        "text": f"{effect.name} наносит {actual:.0f} урона {self.name}.",
+                        "value": actual,
+                        "target": "enemy",
+                        "element": key,
+                    }
+                )
+            elif data.get("kind") == "regen":
+                healed = self.take_health(self.max_hp * effect.potency)
+                events.append(
+                    {
+                        "kind": "regen",
+                        "text": f"{self.name} восстанавливает {healed:.0f} HP.",
+                        "value": healed,
+                        "target": "enemy",
+                        "element": "природа",
+                    }
+                )
+            effect.turns -= 1
+            if effect.turns <= 0:
+                events.append(
+                    {
+                        "kind": "expire",
+                        "text": f"Эффект «{effect.name}» на {self.name} закончился.",
+                        "target": "enemy",
+                    }
+                )
+                del self.effects[key]
+        return events
+
+    # --- сохранение (в бою не сохраняемся, но пригодится) -------------
+
+    def to_dict(self) -> dict:
+        return {
+            "name": self.name,
+            "hp": self.hp,
+            "max_hp": self.max_hp,
+            "level": self.level,
+        }
