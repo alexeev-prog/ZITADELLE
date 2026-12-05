@@ -23,7 +23,12 @@ from gamecore.constants import (
     CLASSES,
     ELEMENT_CHART,
     ENEMY_TYPES,
+    LORE_ENTRIES,
+    ORIGIN_DATA,
     RACE_DATA,
+    WEATHER,
+    WEATHER_BY_TERRAIN,
+    WEATHER_DATA,
     element_multiplier,
 )
 from gamecore.gameplay import GameSession
@@ -39,6 +44,18 @@ def session(role: str = "маг", race: str = "человек", seed: int = 12) 
 
 class RulesTests(unittest.TestCase):
     """Проверяют инварианты ходов без зависимости от случайного баланса."""
+
+    def test_weather_changes_battle_conditions(self) -> None:
+        game = session()
+        game.world.weather = "снег"
+        game.start_battle(Enemy(game.player, "Волк", "лес", Random(4)))
+        events = game.drain_events()
+        self.assertTrue(any(event.kind == "weather" for event in events))
+        self.assertAlmostEqual(game.weather_effect("fire"), -0.16)
+        self.assertAlmostEqual(game.weather_effect("enemy_dodge"), 0.04)
+        self.assertEqual(
+            WorldState.from_dict({"weather": "непогода"}).weather, "ясно"
+        )
 
     def test_shop_keeps_duplicates_and_charges_once(self) -> None:
         game = session()
@@ -263,6 +280,18 @@ class RulesTests(unittest.TestCase):
         offer = game.offers[0]
         self.assertLess(game.price_for(offer), offer.price)
 
+    def test_combo_builds_on_attacks_and_resets_on_defence(self) -> None:
+        game = session("воин")
+        game.start_battle()
+        game.enemy.hp = game.enemy.max_hp = 10000
+        game.enemy.dodge_chance = 0
+        self.assertEqual(game.combo, 0)
+        game.attack()
+        game.attack()
+        self.assertGreaterEqual(game.combo, 2)
+        game.defend()
+        self.assertEqual(game.combo, 0)
+
 
 class ContentTests(unittest.TestCase):
     def test_all_classes_have_abilities_and_weapon(self) -> None:
@@ -281,6 +310,29 @@ class ContentTests(unittest.TestCase):
             self.assertGreater(enemy.max_hp, 0)
             self.assertGreater(enemy.damage, 0)
             self.assertTrue(enemy.intent is None or enemy.intent.kind)
+
+    def test_origins_apply_bonuses_and_round_trip(self) -> None:
+        for key, data in ORIGIN_DATA.items():
+            player = Player("Тест", "человек", "воин", 7, 7, 7, origin=key)
+            self.assertEqual(player.origin, key)
+            self.assertEqual(player.gold, 55 + int(data.get("gold", 0)))
+            for item_name in data.get("items", ()):
+                self.assertTrue(
+                    any(item.name == item_name for item in player.inventory.values()),
+                    key,
+                )
+            restored = Player.from_dict(player.to_dict())
+            self.assertEqual(restored.origin, key)
+            self.assertEqual(restored.gold, player.gold)
+
+    def test_lore_entries_are_complete(self) -> None:
+        ids = [entry["id"] for entry in LORE_ENTRIES]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertGreaterEqual(len(LORE_ENTRIES), 8)
+        for entry in LORE_ENTRIES:
+            self.assertTrue(entry["title"])
+            self.assertTrue(entry["short"])
+            self.assertTrue(entry["text"])
 
 
 class ArtTests(unittest.TestCase):
@@ -321,7 +373,7 @@ class ArtTests(unittest.TestCase):
             self.assertLessEqual(art_width(lines), 12, archetype)
 
     def test_intro_art_and_lore_are_complete(self) -> None:
-        for key in ("castle", "ruins", "seal", "skull", "throne", "road"):
+        for key in ("castle", "ruins", "seal", "skull", "throne", "road", "map"):
             self.assertTrue(ART.get(key), key)
         self.assertEqual(set(RACE_OMENS), set(RACE_DATA))
         self.assertEqual(set(SCHOOL_OMENS), set(ALL_SCHOOLS))
@@ -408,6 +460,14 @@ class UiSmokeTests(unittest.TestCase):
                 0,
             )
 
+    def test_all_weather_types_draw(self) -> None:
+        app = self.make_app(30, 100)
+        self.attach_game(app)
+        for weather in WEATHER:
+            app.world.weather = weather
+            app.draw_game()
+            self.assertTrue(app.scr.buffer, weather)
+
     def test_commands_and_text_helpers(self) -> None:
         app = self.make_app()
         game = self.attach_game(app)
@@ -458,6 +518,17 @@ class ContentTests(unittest.TestCase):
         self.assertGreaterEqual(len(SPELL_DATA), 37)
         self.assertGreaterEqual(len(SKILL_DATA), 28)
         self.assertGreaterEqual(len(ARCHETYPE_DATA), 40)
+
+    def test_weather_covers_every_terrain(self) -> None:
+        self.assertEqual(set(WEATHER), set(WEATHER_DATA))
+        for location in LOCATIONS.values():
+            self.assertIn(location.terrain, WEATHER_BY_TERRAIN)
+            pool = WEATHER_BY_TERRAIN[location.terrain]
+            self.assertTrue(pool)
+            self.assertTrue(set(pool).issubset(WEATHER))
+            weather = WorldState(location_id=location.id)
+            self.assertIn(weather.roll_weather(), weather.weather_pool())
+            self.assertIn("effect", WEATHER_DATA[weather.weather_pool()[0]])
 
     def test_new_races_produce_playable_players(self) -> None:
         for race in (
@@ -668,7 +739,7 @@ class MusicTests(unittest.TestCase):
             "defeat",
         }
         self.assertTrue(required.issubset(TRACKS))
-        self.assertGreaterEqual(len(TRACKS), 29)
+        self.assertGreaterEqual(len(TRACKS), 35)
         for name in (
             "mountain",
             "swamp",
@@ -679,7 +750,9 @@ class MusicTests(unittest.TestCase):
             "intro",
         ):
             self.assertIn(name, TRACKS)
-        for name in sorted(required | {"storm", "collegium"}):
+        for name in ("rain", "snow", "cold", "heat", "wind", "fog"):
+            self.assertIn(name, TRACKS)
+        for name in sorted(required | {"storm", "collegium", "snow"}):
             data = build_track(name)
             self.assertTrue(data.startswith(b"RIFF"), name)
             with wave.open(io.BytesIO(data)) as handle:

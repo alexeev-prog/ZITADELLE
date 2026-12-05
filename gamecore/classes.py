@@ -24,6 +24,7 @@ from gamecore.constants import (
     ENEMY_TYPES,
     FACTIONS,
     MAGIC_CLASSES,
+    ORIGIN_DATA,
     QUEST_DATA,
     RACE_DATA,
     SKILL_DATA,
@@ -479,10 +480,13 @@ class Player:
         archetype: str | None = None,
         bonus_spell: str | None = None,
         endurance: int = 5,
+        origin: str = "",
     ) -> None:
         self.name = (name or "Безымянный").strip()[:16] or "Безымянный"
         self.race = race.lower()
         self.player_class = player_class.lower()
+        self.origin = origin if origin in ORIGIN_DATA else ""
+        self.origin_data = ORIGIN_DATA.get(self.origin, {})
         self.race_data = RACE_DATA.get(self.race, RACE_DATA["человек"])
         self.class_data = CLASS_DATA.get(self.player_class, CLASS_DATA["воин"])
         allowed_schools = CLASS_SCHOOLS.get(self.player_class, [])
@@ -576,6 +580,16 @@ class Player:
         self.materials: dict[str, int] = {}
         self.story_progress = 0
         self.flags: dict[str, bool] = {}
+        self.gold += int(self.origin_data.get("gold", 0))
+        for item_name in self.origin_data.get("items", ()):
+            self.pickup(make_consumable(item_name))
+        origin_faction = self.origin_data.get("faction")
+        if origin_faction in self.factions:
+            self.factions[origin_faction]["relation"] = min(
+                100,
+                self.factions[origin_faction]["relation"]
+                + int(self.origin_data.get("reputation", 0)),
+            )
 
         self.stats = {
             "enemies_killed": 0,
@@ -1206,6 +1220,7 @@ class Player:
             "factions": self.factions,
             "flags": self.flags,
             "story_progress": self.story_progress,
+            "origin": self.origin,
             "stats": self.stats,
             "skills": [skill.to_dict() for skill in self.skills.values()],
         }
@@ -1223,6 +1238,7 @@ class Player:
             data.get("archetype") or None,
             data.get("bonus_spell") or None,
             int(data.get("endurance_base", 0)) or 5,
+            data.get("origin", ""),
         )
         for attribute in (
             "level",

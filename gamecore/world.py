@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from random import Random, choice, randint
 
 from gamecore.classes import Enemy, Player
+from gamecore.constants import WEATHER, WEATHER_BY_TERRAIN
 
 
 @dataclass(frozen=True)
@@ -399,14 +400,22 @@ class WorldState:
         self.location_id = target
         self.discovered.add(target)
         self.advance_time()
+        if self.weather not in self.weather_pool() or randint(1, 4) == 1:
+            self.weather = self.roll_weather()
         return True, f"Вы прибыли в «{LOCATIONS[target].name}»."
+
+    def weather_pool(self) -> tuple[str, ...]:
+        return WEATHER_BY_TERRAIN.get(self.location.terrain, tuple(WEATHER))
+
+    def roll_weather(self) -> str:
+        return choice(self.weather_pool())
 
     def advance_time(self) -> None:
         self.turn += 1
         if self.turn % 10 == 0:
             self.day += 1
-        if randint(1, 4) == 1:
-            self.weather = choice(("ясно", "туман", "дождь", "ветер", "гроза"))
+        if randint(1, 3) == 1:
+            self.weather = self.roll_weather()
 
     def create_enemy(
         self, player: Player, rng: Random | None = None, boss: bool = False
@@ -437,11 +446,14 @@ class WorldState:
         location_id = data.get("location_id", "lugenburg")
         if location_id not in LOCATIONS:
             location_id = "lugenburg"
+        weather = data.get("weather", "ясно")
+        if weather not in WEATHER:
+            weather = "ясно"
         return cls(
             location_id=location_id,
             day=max(1, int(data.get("day", 1))),
             turn=max(0, int(data.get("turn", 0))),
-            weather=data.get("weather", "ясно"),
+            weather=weather,
             discovered=set(data.get("discovered", ["lugenburg"])) | {"lugenburg"},
             flags=dict(data.get("flags", {})),
         )

@@ -19,13 +19,17 @@ from gamecore.constants import (
     CLASSES,
     CRAFT_RECIPES,
     ELEMENT_COLORS,
+    LORE_ENTRIES,
     MATERIALS,
+    ORIGIN_DATA,
     RACE_DATA,
     RACES,
     SKILL_DATA,
     SPELL_DATA,
     SPELL_SCHOOLS,
     STAT_CAP,
+    WEATHER_BY_TERRAIN,
+    WEATHER_DATA,
 )
 from gamecore.music import TRACKS, MusicPlayer, SoundPlayer
 
@@ -224,6 +228,7 @@ EVENT_COLORS = {
     "warning": "yellow",
     "info": "gray",
     "travel": "cyan",
+    "weather": "cyan",
     "npc": "cyan",
     "shop": "gold",
     "rest": "green",
@@ -903,6 +908,7 @@ class GameApp:
             ("new", "Новая игра"),
             ("continue", "Продолжить"),
             ("load", "Загрузить"),
+            ("lore", "Хроники"),
             ("settings", "Настройки"),
             ("help", "Как играть"),
             ("quit", "Выход"),
@@ -946,6 +952,7 @@ class GameApp:
                     "n": "new",
                     "c": "continue",
                     "l": "load",
+                    "x": "lore",
                     "t": "settings",
                     "h": "help",
                     "q": "quit",
@@ -1108,12 +1115,49 @@ class GameApp:
             self.load_selected(saves[0])
         elif action == "load":
             self.load_screen()
+        elif action == "lore":
+            self.lore_screen()
         elif action == "settings":
             self.settings_screen()
         elif action == "help":
             self.help_screen()
         elif action == "quit":
             self.quit_dialog()
+
+    @blocking_modal
+    def lore_screen(self) -> None:
+        items = [
+            {
+                "label": entry["title"],
+                "desc": f"{entry['category']} · {entry['short']}",
+                "value": entry["id"],
+                "color": "gold",
+            }
+            for entry in LORE_ENTRIES
+        ]
+        while True:
+            selected = self.choose(
+                "ХРОНИКИ ТАНДЕРХЕЙМА",
+                items,
+                "Enter — читать · Esc — назад",
+            )
+            if selected is None:
+                return
+            entry = next(
+                (item for item in LORE_ENTRIES if item["id"] == selected), None
+            )
+            if entry is None:
+                continue
+            lines = [(entry["short"], "cyan"), ("", "white")]
+            lines.extend(
+                (line, "white") for line in wrap_text(entry["text"], max(24, self.w - 16))
+            )
+            self.text_screen(
+                entry["title"],
+                lines,
+                "↑↓ прокрутка · Esc — к хроникам",
+                background=False,
+            )
 
     def draw_too_small(self) -> None:
         self.fill(0, 0, self.h, self.w, "default", panel=False)
@@ -1145,6 +1189,7 @@ class GameApp:
         archetype: str = "",
         bonus_spell: str = "",
         endurance: int = 5,
+        origin: str = "",
     ) -> Player:
         key = (
             race,
@@ -1156,6 +1201,7 @@ class GameApp:
             school,
             archetype,
             bonus_spell,
+            origin,
         )
         if key != self._preview_key:
             self._preview = Player(
@@ -1169,6 +1215,7 @@ class GameApp:
                 archetype or None,
                 bonus_spell or None,
                 endurance=endurance,
+                origin=origin,
             )
             self._preview_key = key
         return self._preview
@@ -1484,13 +1531,15 @@ class GameApp:
         class_index = CLASSES.index("воин")
         archetypes = list(CLASS_ARCHETYPES[CLASSES[class_index]])
         schools = list(CLASS_SCHOOLS[CLASSES[class_index]])
+        origins = list(ORIGIN_DATA)
         archetype_index = 0
+        origin_index = 0
         school_index = 0
         spell_index = 0
         stats = {"power": 3, "agility": 3, "wisdom": 3, "endurance": 3}
         pool = 13
         focus = 0
-        fields = 11
+        fields = 12
         button_focus = fields - 1
         stat_keys = ("power", "agility", "wisdom", "endurance")
         names = [
@@ -1532,6 +1581,7 @@ class GameApp:
                 race,
                 player_class,
                 archetype,
+                origins[origin_index],
                 school,
                 spells[spell_index],
                 stats,
@@ -1561,6 +1611,7 @@ class GameApp:
                     class_index = self.rng.randrange(len(CLASSES))
                     archetypes, schools = options_for(class_index)
                     archetype_index = 0
+                    origin_index = self.rng.randrange(len(origins))
                     school_index = 0
                     spell_index = 0
                     stats = {key: 3 for key in stat_keys}
@@ -1569,12 +1620,12 @@ class GameApp:
                         stats[self.rng.choice(available)] += 1
                 elif key.lower() == "x" and focus != 0:
                     stats = {key: 3 for key in stat_keys}
-                elif key in ("+", "=") and focus in (6, 7, 8, 9):
-                    stat = stat_keys[focus - 6]
+                elif key in ("+", "=") and focus in (7, 8, 9, 10):
+                    stat = stat_keys[focus - 7]
                     if remaining > 0 and stats[stat] < STAT_CAP:
                         stats[stat] += 1
-                elif key in ("-", "_") and focus in (6, 7, 8, 9):
-                    stat = stat_keys[focus - 6]
+                elif key in ("-", "_") and focus in (7, 8, 9, 10):
+                    stat = stat_keys[focus - 7]
                     if stats[stat] > 3:
                         stats[stat] -= 1
                 continue
@@ -1606,12 +1657,14 @@ class GameApp:
                 elif focus == 3:
                     archetype_index = (archetype_index - 1) % len(archetypes)
                 elif focus == 4:
+                    origin_index = (origin_index - 1) % len(origins)
+                elif focus == 5:
                     school_index = (school_index - 1) % len(schools)
                     spell_index = 0
-                elif focus == 5:
+                elif focus == 6:
                     spell_index = (spell_index - 1) % len(spells)
-                elif focus in (6, 7, 8, 9):
-                    stat = stat_keys[focus - 6]
+                elif focus in (7, 8, 9, 10):
+                    stat = stat_keys[focus - 7]
                     if stats[stat] > 3:
                         stats[stat] -= 1
             elif key == curses.KEY_RIGHT:
@@ -1628,12 +1681,14 @@ class GameApp:
                 elif focus == 3:
                     archetype_index = (archetype_index + 1) % len(archetypes)
                 elif focus == 4:
+                    origin_index = (origin_index + 1) % len(origins)
+                elif focus == 5:
                     school_index = (school_index + 1) % len(schools)
                     spell_index = 0
-                elif focus == 5:
+                elif focus == 6:
                     spell_index = (spell_index + 1) % len(spells)
-                elif focus in (6, 7, 8, 9):
-                    stat = stat_keys[focus - 6]
+                elif focus in (7, 8, 9, 10):
+                    stat = stat_keys[focus - 7]
                     if remaining > 0 and stats[stat] < STAT_CAP:
                         stats[stat] += 1
             elif key in (10, 13, curses.KEY_ENTER):
@@ -1685,6 +1740,7 @@ class GameApp:
             archetype,
             spells[spell_index],
             endurance=stats["endurance"],
+            origin=origins[origin_index],
         )
         player.pickup(make_consumable("Зелье здоровья"))
         player.pickup(make_consumable("Зелье маны"))
@@ -1885,23 +1941,38 @@ class GameApp:
 
     @blocking_modal
     def intro_scene(self, player: Player) -> None:
-        """Семь глав вступления с анимацией; Esc пропускает."""
+        """Восемь глав вступления с анимацией; Esc пропускает."""
         self.music.play("intro")
         self.sfx.play("theme")
         race_data = RACE_DATA[player.race]
         class_data = CLASS_DATA[player.player_class]
         school_data = ALL_SCHOOLS[player.school]
         arch_data = ARCHETYPE_DATA[player.archetype]
+        origin_data = ORIGIN_DATA.get(
+            player.origin,
+            {"title": "Безымянный", "short": "без рода", "lore": ""},
+        )
         scenes = [
             {
-                "title": "ПЕПЕЛ НАД ТРОНОМ",
+                "title": "СОЛЬ И КАМЕНЬ",
                 "art": "castle",
                 "color": "gold",
                 "ambient": "ash",
                 "lines": [
-                    "Тандерхейм стоял на перекрёстке семи дорог. Его башни видели караваны, армии и короны.",
-                    "Когда печать треснула, крепость не пала в один день. Она умирала медленно: сначала ушли птицы, потом купцы, потом имена.",
-                    "Остались стены. Остались вороны. И осталась память о том, кто первым произнёс: «Крепость должна проснуться».",
+                    "Тандерхейм заложили в 412 году от Основания. Инженер Ортан Вейл нашёл под холмом соляной шов и убедил семь домов, что крепость окупится за одно поколение.",
+                    "Соль держала дороги, дороги держали караваны, караваны держали семь домов. Крепость была не святыней, а сделкой — с мостом, гарнизоном и счётной книгой.",
+                    "Когда соль просела, трещины пошли по фундаменту. Но первым треснул не камень. Треснуло слово.",
+                ],
+            },
+            {
+                "title": "СЕМЬ ПЕЧАТЕЙ",
+                "art": "seal",
+                "color": "blue",
+                "ambient": "runes",
+                "lines": [
+                    "Договор Семи Печатей не запирал тьму. Он фиксировал доли: кто платит за мост, кто кормит гарнизон, кто отвечает за Соляной тракт.",
+                    "Каждый дом оставил в печати имя. Не подпись и не кровь — имя. Сборщики говорят, что имя в договоре живёт дольше человека.",
+                    "Когда дом Аэлиндала отказался платить, трещина прошла по буквам. С тех пор крепость собирает долг не золотом. Именами.",
                 ],
             },
             {
@@ -1910,31 +1981,20 @@ class GameApp:
                 "color": "cyan",
                 "ambient": "fog",
                 "lines": [
-                    "Дом Аэлиндала был последним, кто держал печать. Эльфы не отдали её ни королю, ни Совету магов.",
-                    "Предательство пришло не из-за стены. Оно вошло в зал совета и село рядом с наследником.",
-                    "С тех пор руины хранят расколотый герб и песню, которую никто не решается допеть.",
+                    "Архонт Ирма Эйлен объявила договор кабальным и заперла мост. Она хотела спасти город от поборов.",
+                    "Канцлер Тарн открыл ворота людям короля, но не спас ни город, ни себя. В зале совета остался расколотый герб.",
+                    "Руины Аэлиндала не прокляты. Они просто помнят, чем заканчивается попытка выйти из долга, не заплатив.",
                 ],
             },
             {
-                "title": "СОВЕТ ПЕЧАТИ",
-                "art": "seal",
-                "color": "blue",
-                "ambient": "runes",
-                "lines": [
-                    "Семь магов сплели печать из света, крови и обещаний. Они считали, что связывают тьму.",
-                    "На самом деле они связали себя. Каждый из семи оставил в крепости часть имени — и часть долга.",
-                    "Когда печать треснула, маги исчезли. В их башнях остались только тени и запах озона.",
-                ],
-            },
-            {
-                "title": "ШЁПОТ ИЗ-ПОД ЗЕМЛИ",
+                "title": "СБОРЩИКИ ИМЁН",
                 "art": "skull",
                 "color": "magenta",
                 "ambient": "motes",
                 "lines": [
-                    "Некроманты услышали шёпот первыми. Он поднимался из-под земли, как вода в затопленном склепе.",
-                    "Они решили, что смогут приручить тьму. Тьма согласилась — и попросила лишь маленькую плату: память о мёртвых.",
-                    "Теперь нежить поднимается на кладбище, а тени Цитадели ищут новую жертву.",
+                    "Те, кого в Люгенбурге зовут некромантами, называют себя сборщиками. Они приходят с книгой, а не с косой.",
+                    "Пепельная мать учит: мёртвые возвращаются не из злобы. Они возвращаются за невыплаченным — и забирают то, что осталось.",
+                    "Теперь на кладбище поднимаются те, чьи имена вычеркнули из книг. Сборщики говорят, что это не армия. Это очередь.",
                 ],
             },
             {
@@ -1943,20 +2003,31 @@ class GameApp:
                 "color": "orange",
                 "ambient": "embers",
                 "lines": [
-                    "Люгенбург — последний город, где ещё горит огонь. За его стенами начинаются дороги, которые не возвращаются.",
-                    "Капитан стражи собирает добровольцев. Летописец собирает имена. Трактирщик собирает долги.",
-                    "Все ждут героя. Никто не спрашивает, что герой оставил за воротами.",
+                    "Люгенбург держится на семи опорах Старого моста. Капитан Рейн держит стражу, летописец Аврелий — имена, трактирщик — долги.",
+                    "В Нижнем городе не спрашивают, откуда пришёл путник, если он платит за ночлег. Здесь можно купить карту, слух и молчание.",
+                    "Когда ворота закрывают, город становится похож на сундук: снаружи дорого, внутри тесно. Но огонь ещё горит.",
                 ],
             },
             {
-                "title": "ДОРОГА К ВОРОТАМ",
+                "title": "ПЯТЬ ДОРОГ",
+                "art": "map",
+                "color": "green",
+                "ambient": "fog",
+                "lines": [
+                    "От Люгенбурга расходятся пять дорог. Северная ведёт в Вельс, к Коллегии. Восточная — в Марроу, к серебряным шахтам.",
+                    "Южная — в Кельн, речной порт, где соль меняют на лес. Западная — к Штормовому перевалу, где погода решает, кто дойдёт.",
+                    "Пятая, Старая, давно заросла. На картах её рисуют пунктиром. Именно она ведёт к Тандерхейму.",
+                ],
+            },
+            {
+                "title": "У ВОРОТ",
                 "art": "road",
                 "color": "green",
                 "ambient": "rain",
                 "lines": [
                     "Дорога в Тандерхейм начинается у ворот Люгенбурга. Она помнит больше путников, чем любая книга.",
-                    "Три слуха ходят о крепости: там спит сокровище, там спит проклятие, там спит тот, кто ждал тебя.",
-                    "Проверять их придётся самому. Герои не появляются из легенд — они входят в них.",
+                    "Три слуха ходят о крепости: там спит сокровище, там спит проклятие, там спит тот, кто ждал тебя. Проверять придётся самому.",
+                    "Герои не появляются из легенд. Они входят в них — с долгами, привычками и чужими именами за спиной.",
                 ],
             },
             {
@@ -1965,11 +2036,11 @@ class GameApp:
                 "color": class_data["color"],
                 "ambient": "stars",
                 "lines": [
-                    f"{player.name}, {race_data['title']} из школы «{school_data['name']}». Твой путь — {class_data['title']}.",
+                    f"{player.name}, {race_data['title']} · {class_data['title']} · {origin_data['title']}.",
+                    f"{origin_data['lore']}",
+                    f"{RACE_OMENS.get(player.race, '')} {SCHOOL_OMENS.get(player.school, '')}",
                     f"{arch_data['title']}: {arch_data['desc']}",
-                    f"{RACE_OMENS.get(player.race, '')}",
-                    f"{SCHOOL_OMENS.get(player.school, '')}",
-                    "У ворот Люгенбурга тебя ждёт первый выбор. За спиной — прошлое. Впереди — крепость, которая слишком долго ждала.",
+                    "Ты не герой пророчества. Ты — новый голос в счёте. Впереди — крепость, которая слишком долго ждала.",
                 ],
             },
         ]
@@ -1989,6 +2060,7 @@ class GameApp:
         race: str,
         player_class: str,
         archetype: str,
+        origin: str,
         school: str,
         spell: str,
         stats: dict,
@@ -2003,6 +2075,7 @@ class GameApp:
         inner = self.box(top, left_x, height, left_w, "ГЕРОЙ", "accent")
         iy, ix, ih, iw = inner
         arch_data = ARCHETYPE_DATA[archetype]
+        origin_data = ORIGIN_DATA[origin]
         school_data = ALL_SCHOOLS[school]
         spell_label = "Приём" if school_data.get("kind") == "martial" else "Заклинание"
         rows = [
@@ -2010,6 +2083,7 @@ class GameApp:
             ("race", "Раса", RACE_DATA[race]["title"]),
             ("class", "Класс", CLASS_DATA[player_class]["title"]),
             ("archetype", "Архетип", arch_data["title"]),
+            ("origin", "Происхождение", origin_data["title"]),
             ("school", "Школа", school_data["name"]),
             ("spell", spell_label, SPELL_DATA[spell]["name"]),
             ("power", "Сила", str(stats["power"])),
@@ -2050,7 +2124,7 @@ class GameApp:
                     panel=not selected,
                     bold=True,
                 )
-            elif field in ("race", "class", "archetype", "school", "spell"):
+            elif field in ("race", "class", "archetype", "origin", "school", "spell"):
                 self.put(
                     y,
                     value_x,
@@ -2201,11 +2275,12 @@ class GameApp:
             archetype,
             spell,
             endurance=stats["endurance"],
+            origin=origin,
         )
         info_y = py + art_area + 1
         info = [
-            (f"{race_data['title']} · {class_data['title']}", "gold"),
-            (class_data["desc"], "white"),
+            (f"{race_data['title']} · {class_data['title']} · {origin_data['short']}", "gold"),
+            (origin_data["desc"], "white"),
             (race_data["desc"], "gray"),
             (f"{arch_data['title']}: {arch_data['desc']}", arch_data["color"]),
             (
@@ -2522,14 +2597,22 @@ class GameApp:
             return "epilogue"
         if self.world:
             weather = self.world.weather
-            if weather == "гроза":
-                return "storm"
-            if self.world.location_id == "forest" and weather == "дождь":
-                return "swamp"
+            weather_tracks = {
+                "гроза": "storm",
+                "снег": "snow",
+                "холод": "cold",
+                "жара": "heat",
+                "ветер": "wind",
+                "туман": "fog",
+            }
+            if weather in weather_tracks:
+                return weather_tracks[weather]
+            if weather == "дождь":
+                if self.world.location_id == "forest":
+                    return "swamp"
+                return "rain"
             if self.world.location_id == "ruins" and weather == "ясно":
                 return "mountain"
-            if self.world.location_id == "cemetery" and weather == "туман":
-                return "lair"
             return {
                 "forest": "forest",
                 "cemetery": "cemetery",
@@ -2642,22 +2725,31 @@ class GameApp:
         self.fill(0, 0, 1, self.w, "panel", panel=True)
         self.put(0, 1, " ZITADELLE ", "selected", bold=True)
         location = self.world.location
-        middle = f"{location.name} · {self.world.weather} · день {self.world.day}"
+        weather = WEATHER_DATA.get(
+            self.world.weather,
+            {"icon": ("·", "·"), "color": "cyan", "short": self.world.weather},
+        )
+        if self.session.enemy:
+            middle = (
+                f"БОЙ · {self.session.enemy.name} · ход {self.session.turn + 1}"
+            )
+        else:
+            middle = (
+                f"{location.name} · {weather['short']} · день {self.world.day}"
+            )
         self.center(0, middle, "white", panel=True, bold=True)
         right = f"ур. {self.player.level} · {self.player.gold} зол."
         self.put(
             0, max(2, self.w - len(right) - 2), right, "gold", panel=True, bold=True
         )
-        icons = {
-            "ясно": ("*", "·"),
-            "дождь": ("/", "\\"),
-            "туман": ("~", "~"),
-            "ветер": ("~", ">"),
-            "гроза": ("!", "/"),
-        }
-        icon = icons.get(self.world.weather, ("·", "·"))[self.frame % 2]
+        icon = weather["icon"][self.frame % len(weather["icon"])]
         self.put(
-            0, max(2, self.w - len(right) - 6), icon, "cyan", panel=True, bold=True
+            0,
+            max(2, self.w - len(right) - 6),
+            icon,
+            weather.get("color", "cyan"),
+            panel=True,
+            bold=True,
         )
 
     def draw_world(self) -> None:
@@ -2702,10 +2794,14 @@ class GameApp:
         )
         school_name = ALL_SCHOOLS.get(player.school, {}).get("name", "без школы")
         archetype_name = player.archetype_data.get("title", "без архетипа")
+        origin_name = player.origin_data.get("short", "")
+        role_line = f"{school_name} · {archetype_name}"
+        if origin_name:
+            role_line += f" · {origin_name}"
         self.put(
             iy + 2,
             ix,
-            fit_text(f"{school_name} · {archetype_name}", iw),
+            fit_text(role_line, iw),
             "cyan",
             panel=True,
             dim=True,
@@ -2860,13 +2956,20 @@ class GameApp:
 
     def draw_location(self, y: int, x: int, height: int, width: int) -> None:
         location = self.world.location
-        inner = self.box(y, x, height, width, location.name.upper(), "accent")
+        weather = WEATHER_DATA.get(
+            self.world.weather,
+            {"icon": ("·", "·"), "color": "cyan", "short": self.world.weather,
+             "effect": "без эффекта"},
+        )
+        title = f"{location.name.upper()} · {weather['short'].upper()}"
+        inner = self.box(y, x, height, width, title, "accent")
         iy, ix, ih, iw = inner
         if ih < 3:
             return
         art_lines = get_art(f"location:{location.art}")
         desc_lines = wrap_text(location.description, iw)[:2]
-        art_h = ih - len(desc_lines) - 2
+        weather_h = 1 if ih >= 10 else 0
+        art_h = ih - len(desc_lines) - 2 - weather_h
         if art_h >= 4 and art_lines:
             art_x = ix + max(0, (iw - art_width(art_lines)) // 2)
             self.art(
@@ -2886,11 +2989,50 @@ class GameApp:
             )
         row = tag_y + 1
         for line in desc_lines:
-            if row >= iy + ih - 1:
+            if row >= iy + ih - 1 - weather_h:
                 break
             self.put(row, ix, line, "white", panel=True)
             row += 1
+        if weather_h:
+            icon = weather["icon"][self.frame % len(weather["icon"])]
+            weather_line = f"{icon} {weather['short']} · {weather['effect']}"
+            self.put(
+                iy + ih - 2,
+                ix,
+                fit_text(weather_line, iw),
+                weather.get("color", "cyan"),
+                panel=True,
+                dim=True,
+            )
         self.put(iy + ih - 1, ix, fit_text(self.current_hint(), iw), "gold", panel=True)
+        self.draw_weather_border(y, x, width, weather)
+
+    def draw_weather_border(
+        self, y: int, x: int, width: int, weather: dict
+    ) -> None:
+        glyphs = {
+            "дождь": ("/", "\\", "/"),
+            "гроза": ("/", "!", "\\"),
+            "снег": ("*", "·", "*"),
+            "холод": ("+", "×", "+"),
+            "жара": ("~", "!", "~"),
+            "туман": ("~", "≈", "~"),
+            "ветер": (">", "~", ">"),
+        }.get(self.world.weather)
+        if not glyphs:
+            return
+        span = max(1, width - max(12, width // 2) - 2)
+        start = x + max(12, width // 2)
+        for index, glyph in enumerate(glyphs):
+            px = start + (self.frame * 7 + self.world.day + index * 13) % span
+            self.put(
+                y,
+                min(x + width - 2, px),
+                glyph,
+                weather.get("color", "cyan"),
+                panel=True,
+                dim=True,
+            )
 
     def world_commands(self) -> list[dict]:
         location = self.world.location
@@ -3090,7 +3232,11 @@ class GameApp:
             "white",
             panel=True,
         )
-        extra = f"Барьер {player.shield:.0f} · Крит {player.crit_chance * 100:.0f}%"
+        combo_bonus = min(0.30, self.session.combo * 0.04) * 100
+        extra = (
+            f"Барьер {player.shield:.0f} · серия {self.session.combo} "
+            f"(+{combo_bonus:.0f}%)"
+        )
         self.put(iy + 3, ix, fit_text(extra, iw), "cyan", panel=True)
         effects = (
             " ".join(
@@ -3110,7 +3256,8 @@ class GameApp:
                 iy + 5,
                 ix,
                 fit_text(
-                    f"Урон ~{player.physical_power() * 0.9:.0f}-{player.physical_power() * 1.1:.0f}",
+                    f"Урон ~{player.physical_power() * 0.9:.0f}-{player.physical_power() * 1.1:.0f}"
+                    f" · крит {player.crit_chance * 100:.0f}%",
                     iw,
                 ),
                 "gray",
@@ -3161,6 +3308,8 @@ class GameApp:
             elif intent.kind == "attack":
                 intent_color = "gray"
             text = intent.text()
+            if intent.kind in ("charge", "release"):
+                text += " · D снизит урон"
         else:
             text = "Намерение: неизвестно"
         self.put(
@@ -3182,7 +3331,17 @@ class GameApp:
             )
             analyzed_line = f"Анализ: {enemy.arch_data['title']} · {resist}"
         else:
-            analyzed_line = f"Стихия: {enemy.element or 'физическая'} · Броня {enemy.armor:.0f} · V — анализ"
+            if intent and intent.kind in ("attack", "charge", "release", "ability"):
+                forecast = enemy.damage * (intent.power if intent else 1.0)
+                analyzed_line = (
+                    f"Стихия: {enemy.element or 'физическая'} · урон ~{forecast:.0f} "
+                    f"· броня {enemy.armor:.0f} · V — анализ"
+                )
+            else:
+                analyzed_line = (
+                    f"Стихия: {enemy.element or 'физическая'} · "
+                    f"броня {enemy.armor:.0f} · V — анализ"
+                )
         bottom_rows = 2
         art_h = ih - 2 - bottom_rows
         art_lines = get_art(f"enemy:{enemy.arch_data['art']}")
@@ -3238,7 +3397,10 @@ class GameApp:
                 "key": "A",
                 "label": "Атака",
                 "action": "attack",
-                "desc": f"Физический удар: ~{damage * 0.9:.0f}-{damage * 1.1:.0f}, крит {player.crit_chance * 100:.0f}%.",
+                "desc": (
+                    f"Физический удар: ~{damage * 0.9:.0f}-{damage * 1.1:.0f}, "
+                    f"крит {player.crit_chance * 100:.0f}%, серия +{min(30, self.session.combo * 4):.0f}%."
+                ),
             },
             {
                 "key": "M",
@@ -3737,6 +3899,14 @@ class GameApp:
             "title", "без архетипа"
         )
         lines.append((f"Школа: {school_name}  ·  Архетип: {archetype_name}", "cyan"))
+        if player.origin_data:
+            lines.append(
+                (
+                    f"Происхождение: {player.origin_data.get('title', 'неизвестно')} — "
+                    f"{player.origin_data.get('desc', '')}",
+                    "gold",
+                )
+            )
         lines.append((f"История: {player.story()}", "gray"))
         lines.append(("", "white"))
         lines.append(
@@ -3860,14 +4030,23 @@ class GameApp:
             "coast": "[БЕРЕГ]",
             "swamp": "[ТОПЬ]",
         }
+
+        def danger_label(value: int) -> str:
+            return {
+                0: "спокойно",
+                1: "слухи",
+                2: "опасно",
+                3: "смертельно",
+            }.get(value, "неизвестно")
+
         while True:
             self.fill(0, 0, self.h, self.w, "default", panel=False)
-            self.center(0, "КАРТА ПУТЕЙ", "accent", bold=True)
+            self.center(0, "ПЯТЬ ДОРОГ · КАРТА ПУТЕЙ", "accent", bold=True)
             map_w = art_width(MAP_LINES) + 6
             map_h = len(MAP_LINES) + 2
             map_x = max(1, (self.w - map_w) // 2)
             map_y = 2
-            inner = self.box(map_y, map_x, map_h, map_w, "ТАНДЕРХЕЙМ", "accent")
+            inner = self.box(map_y, map_x, map_h, map_w, "СЕМИДОРОЖЬЕ", "accent")
             my, mx, mh, mw = inner
             art_x = mx + max(0, (mw - art_width(MAP_LINES)) // 2)
             self.art(my, art_x, MAP_LINES, "gray", panel=True, dim=True)
@@ -3891,22 +4070,20 @@ class GameApp:
                 )
 
             list_y = map_y + map_h + 1
-            list_h = max(4, self.h - list_y - 2)
-            list_w = min(self.w - 6, 78)
+            list_h = max(5, self.h - list_y - 2)
+            list_w = min(self.w - 6, 82)
             list_x = (self.w - list_w) // 2
             inner = self.box(list_y, list_x, list_h, list_w, "КУДА ИДТИ", "accent")
             ly, lx, lh, lw = inner
             for row, target in enumerate(neighbours):
-                if row >= lh - 2:
+                if row >= max(1, lh - 5):
                     break
                 target_loc = LOCATIONS[target]
                 selected = row == index
-                danger = (
-                    "безопасно"
-                    if target_loc.danger == 0
-                    else f"опасность {target_loc.danger}"
+                text = (
+                    f"{target_loc.name}  ·  {target_loc.terrain}  ·  "
+                    f"{danger_label(target_loc.danger)}"
                 )
-                text = f"{target_loc.name}  ·  {danger}"
                 if selected:
                     self.fill(ly + row, lx, 1, lw, "selected_panel", panel=True)
                     self.put(
@@ -3922,12 +4099,46 @@ class GameApp:
                         ly + row, lx, fit_text("  " + text, lw), "white", panel=True
                     )
             selected_loc = LOCATIONS[neighbours[index]]
-            desc = selected_loc.description
-            self.put(ly + lh - 2, lx, fit_text(desc, lw), "gray", panel=True)
+            current_weather = WEATHER_DATA.get(
+                self.world.weather,
+                {"effect": "без эффекта"},
+            )
+            forecast = "/".join(
+                WEATHER_BY_TERRAIN.get(selected_loc.terrain, (self.world.weather,))
+            )
+            self.put(
+                ly + max(0, lh - 4),
+                lx,
+                fit_text(
+                    f"Вы здесь: {location.name} · {self.world.weather} · "
+                    f"{current_weather['effect']} · день {self.world.day}",
+                    lw,
+                ),
+                "gray",
+                panel=True,
+                dim=True,
+            )
+            self.put(
+                ly + max(0, lh - 3),
+                lx,
+                fit_text(
+                    f"{selected_loc.name}: {selected_loc.tagline or selected_loc.description}",
+                    lw,
+                ),
+                "cyan",
+                panel=True,
+            )
+            self.put(
+                ly + max(0, lh - 2),
+                lx,
+                fit_text(f"Прогноз: {forecast} · {selected_loc.description}", lw),
+                "gray",
+                panel=True,
+            )
             self.put(
                 ly + lh - 1,
                 lx,
-                "Enter — идти · ↑↓ выбор · Esc — остаться",
+                "★ вы здесь · зелёная дорога · серая — неизвестно · Enter — идти · Esc — остаться",
                 "dim",
                 panel=True,
                 dim=True,
@@ -4001,6 +4212,12 @@ class GameApp:
         index = 0
         offset = 0
         status = "Добро пожаловать! Смотрите, не продешевите."
+        rarity_colors = {
+            "common": "white",
+            "rare": "cyan",
+            "epic": "magenta",
+            "legendary": "gold",
+        }
         while True:
             self.fill(0, 0, self.h, self.w, "default", panel=False)
             self.center(0, "ТОРГОВЕЦ ЛЮГЕНБУРГА", "accent", bold=True)
@@ -4013,7 +4230,22 @@ class GameApp:
             self.put(
                 iy, ix, f"Золото: {self.player.gold}", "gold", panel=True, bold=True
             )
-            tabs = ["Зелья", "Оружие", "Броня", "Услуги", "Продажа"]
+            weather = WEATHER_DATA.get(self.world.weather)
+            if weather:
+                icon = weather["icon"][self.frame % len(weather["icon"])]
+                self.put(
+                    iy + 1,
+                    ix,
+                    fit_text(
+                        f"{icon} {weather['short']} · {weather['effect']} · "
+                        f"день {self.world.day}",
+                        iw,
+                    ),
+                    weather["color"],
+                    panel=True,
+                    dim=True,
+                )
+            tabs = ["Зелья", "Оружие", "Броня", "Услуги", "Продажа", "Слухи"]
             tab_x = ix + 22
             for tab_index, title in enumerate(tabs):
                 label = f" {title} "
@@ -4021,7 +4253,7 @@ class GameApp:
                     self.put(iy, tab_x, label, "selected", bold=True)
                 else:
                     self.put(iy, tab_x, label, "gray", panel=True)
-                tab_x += len(label) + 2
+                tab_x += len(label) + 1
 
             entries = []
             categories = ["consumable", "weapon", "armor", "service"]
@@ -4033,6 +4265,30 @@ class GameApp:
                     price = self.session.price_for(offer)
                     discount = self.session.discount_for(offer)
                     desc = offer.desc
+                    color = "white"
+                    if offer.item is not None:
+                        owned = sum(
+                            1
+                            for item in self.player.inventory.values()
+                            if item.name == offer.item.name
+                        )
+                        if owned:
+                            desc += f" · в сумке: {owned}"
+                        color = rarity_colors.get(offer.item.rarity, "white")
+                        if offer.item.type == "weapon" and self.player.weapon:
+                            current = self.player.weapon
+                            delta = offer.item.damage - current.damage
+                            desc += (
+                                f" · сейчас: {current.damage:.0f} "
+                                f"({delta:+.0f})"
+                            )
+                        elif offer.item.type == "armor" and self.player.armor_item:
+                            current = self.player.armor_item
+                            delta = offer.item.defense - current.defense
+                            desc += (
+                                f" · сейчас: {current.defense:.0f} "
+                                f"({delta:+.0f})"
+                            )
                     if discount:
                         desc += f"  ·  скидка {discount}%"
                     entries.append(
@@ -4040,30 +4296,43 @@ class GameApp:
                             f"{offer.name}  ·  {price} зол.",
                             desc,
                             ("buy", offer_index),
-                            "white" if self.player.gold >= price else "gray",
+                            color
+                            if self.player.gold >= price
+                            else "gray",
                         )
                     )
                 if not entries:
                     entries.append(
                         ("Пусто", "В этом разделе пока нет товаров.", None, "gray")
                     )
-            else:
+            elif tab == len(categories):
                 for key, item in self.player.inventory.items():
                     if item.type in ("quest", "material"):
                         continue
                     price = max(1, int(item.value * 0.65))
                     entries.append(
                         (
-                            f"{key}  ·  {price} зол.",
+                            f"{item.name}  ·  {price} зол.",
                             f"{item.desc} Цена продажи: {price}.",
                             ("sell", key),
-                            "white",
+                            rarity_colors.get(item.rarity, "white"),
                         )
                     )
                 if not entries:
                     entries.append(
                         ("Пусто", "Нет предметов для продажи.", None, "gray")
                     )
+            else:
+                for entry in LORE_ENTRIES:
+                    entries.append(
+                        (
+                            entry["title"],
+                            f"{entry['category']} · {entry['short']}",
+                            ("lore", entry["id"]),
+                            "gold",
+                        )
+                    )
+
             index %= len(entries)
             list_h = ih - 5
             art_lines = get_art("merchant")
@@ -4121,7 +4390,7 @@ class GameApp:
             self.put(
                 iy + ih - 1,
                 ix,
-                "Tab/←→ — раздел · Enter — сделка · Esc — выйти",
+                "Tab/←→ — раздел · Enter — сделка/слух · Esc — выйти",
                 "dim",
                 panel=True,
                 dim=True,
@@ -4147,6 +4416,27 @@ class GameApp:
                 if entry[2] is None:
                     continue
                 kind, value = entry[2]
+                if kind == "lore":
+                    lore_entry = next(
+                        (item for item in LORE_ENTRIES if item["id"] == value),
+                        None,
+                    )
+                    if lore_entry:
+                        self.sfx.play("open")
+                        lines = [(lore_entry["short"], "cyan"), ("", "white")]
+                        lines.extend(
+                            (line, "white")
+                            for line in wrap_text(
+                                lore_entry["text"], max(24, self.w - 16)
+                            )
+                        )
+                        self.text_screen(
+                            lore_entry["title"],
+                            lines,
+                            "↑↓ прокрутка · Esc — назад к торговцу",
+                            background=False,
+                        )
+                    continue
                 if kind == "buy":
                     done = self.session.buy(int(value))
                 else:
@@ -4157,7 +4447,7 @@ class GameApp:
                     status = events[-1].text
             elif key in (27, ord("q")):
                 self.sfx.play("cancel")
-                self.music.play("world")
+                self.music.play(self.music_context())
                 return
 
     @blocking_modal

@@ -21,6 +21,7 @@ from gamecore.classes import (
 from gamecore.constants import (
     ARMOR_NAMES,
     CONSUMABLES,
+    CRIT_MULTIPLIER,
     ENEMY_ABILITIES,
     MATERIALS,
     QUEST_DATA,
@@ -31,6 +32,7 @@ from gamecore.constants import (
     SPELL_SCHOOLS,
     STATUS_DATA,
     WEAPON_NAMES,
+    WEATHER_DATA,
     WEATHER_EFFECTS,
     element_multiplier,
 )
@@ -84,6 +86,7 @@ class GameSession:
         self.enemy: Enemy | None = None
         self.turn = 0
         self.analyzed = False
+        self.combo = 0
         self.summons: list[dict] = []
         self.pending: list[Event] = []
         self.log: list[Event] = []
@@ -638,6 +641,7 @@ class GameSession:
         self.enemy = enemy or self.world.create_enemy(self.player, self.rng, boss)
         self.turn = 0
         self.analyzed = False
+        self.combo = 0
         self.summons = []
         self.last_boss = self.enemy.boss
         self.player.effects.clear()
@@ -657,6 +661,14 @@ class GameSession:
             self.emit("boss", self.enemy.lore, target="enemy")
         elif self.enemy.lore:
             self.emit("info", self.enemy.lore)
+        weather = WEATHER_DATA.get(self.world.weather)
+        if weather:
+            self.emit(
+                "weather",
+                f"Погода: {weather['short'].lower()} — {weather['effect']}.",
+                target="player",
+                extra={"weather": self.world.weather},
+            )
 
     # --- действия героя ------------------------------------------------
 
@@ -668,19 +680,38 @@ class GameSession:
             damage *= 1 + self.weather_effect("electric")
         if element == "огонь":
             damage *= 1 + self.weather_effect("fire")
+        if not critical:
+            bonus_crit = self.weather_effect("crit")
+            if bonus_crit > 0 and self.rng.random() < bonus_crit:
+                critical = True
+                damage *= CRIT_MULTIPLIER
+        combo_bonus = min(0.30, self.combo * 0.04)
+        damage *= 1 + combo_bonus
         self.emit(
             "attack_enemy",
-            f"Вы бьёте {self.enemy.name}.",
+            f"Вы бьёте {self.enemy.name}."
+            + (f" Серия {self.combo + 1}: +{combo_bonus * 100:.0f}% урона." if self.combo else ""),
             target="enemy",
             element=element,
         )
-        self._hit_enemy(damage, element, physical=True, critical=critical)
+        actual = self._hit_enemy(damage, element, physical=True, critical=critical)
+        if actual > 0:
+            self.combo += 1
+            if self.combo in (3, 5):
+                self.emit(
+                    "info",
+                    f"Серия {self.combo}! Следующий удар получит +{min(0.30, self.combo * 0.04) * 100:.0f}% урона.",
+                    target="player",
+                )
+        else:
+            self.combo = 0
         if self.player.weapon:
             self.player.weapon.wear()
         self._after_player_action()
         return True
 
     def cast(self, key: str) -> bool:
+        self.combo = 0
         spell = self.player.spells.get(key)
         if not spell:
             self.emit("warning", "Такое заклинание ещё не изучено.")
@@ -785,6 +816,7 @@ class GameSession:
         return True
 
     def skill(self, key: str) -> bool:
+        self.combo = 0
         skill = self.player.skills.get(key)
         if not skill:
             self.emit("warning", "Умение пока недоступно.")
@@ -891,6 +923,8 @@ class GameSession:
         return True
 
     def use_item(self, key: str, in_battle: bool | None = None) -> bool:
+        if self.enemy:
+            self.combo = 0
         item = self.player.inventory.get(key)
         if not item:
             return False
@@ -922,6 +956,7 @@ class GameSession:
     def defend(self) -> bool:
         if not self.enemy:
             return False
+        self.combo = 0
         self.player.defending = True
         restored = self.player.restore_mana(self.player.max_mana * 0.05)
         self.emit(
@@ -936,6 +971,7 @@ class GameSession:
     def flee(self) -> bool:
         if not self.enemy:
             return False
+        self.combo = 0
         if self.enemy.boss:
             self.emit("warning", "Босс не позволит вам уйти.")
             return False

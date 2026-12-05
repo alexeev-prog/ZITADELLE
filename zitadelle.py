@@ -27,7 +27,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--version",
         action="version",
-        version="ZITADELLE 2.0.0",
+        version="ZITADELLE 2.2.0",
     )
     return parser
 
